@@ -69,7 +69,9 @@ fn load(env: &Env, channel_id: u64) -> Option<WatchtowerBounty> {
     let k = key(channel_id);
     let val: Option<WatchtowerBounty> = env.storage().persistent().get(&k);
     if val.is_some() {
-        env.storage().persistent().extend_ttl(&k, crate::TTL_THRESHOLD, crate::TTL_EXTEND);
+        env.storage()
+            .persistent()
+            .extend_ttl(&k, crate::TTL_THRESHOLD, crate::TTL_EXTEND);
     }
     val
 }
@@ -82,7 +84,9 @@ pub(crate) fn reward_bps(env: &Env, channel_id: u64) -> u32 {
 fn store(env: &Env, channel_id: u64, bounty: &WatchtowerBounty) {
     let k = key(channel_id);
     env.storage().persistent().set(&k, bounty);
-    env.storage().persistent().extend_ttl(&k, crate::TTL_THRESHOLD, crate::TTL_EXTEND);
+    env.storage()
+        .persistent()
+        .extend_ttl(&k, crate::TTL_THRESHOLD, crate::TTL_EXTEND);
 }
 
 /// Configure (or update) the bounty on `channel_id`. Receiver-authorized.
