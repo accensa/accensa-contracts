@@ -282,3 +282,32 @@ fn watchtower_reward_event_matches_balance_and_pins_bounty_key_lifecycle() {
         })
     );
 }
+
+#[test]
+fn test_set_multiple_bounties_and_read() {
+    let s = setup();
+    let channel_id_1 = s.open(1_000, 100);
+    let channel_id_2 = s.open(2_000, 100);
+
+    // Set distinct bounties on different channels
+    assert_eq!(s.client.set_watchtower_bounty(&channel_id_1, &1_000), ());
+    assert_eq!(s.client.set_watchtower_bounty(&channel_id_2, &1_500), ());
+
+    // Read and verify they are stored and retrieved correctly
+    assert_eq!(s.client.get_watchtower_bounty(&channel_id_1), 1_000);
+    assert_eq!(s.client.get_watchtower_bounty(&channel_id_2), 1_500);
+}
+
+#[test]
+fn test_set_bounty_on_non_open_channel() {
+    let s = setup();
+    let channel_id = s.open(1_000, 100);
+
+    // Close the channel
+    let state = s.state(1, 100);
+    s.client.close_channel(&channel_id, &state, &s.sign(1, 100));
+
+    // Attempt to set a bounty on a closed channel
+    let res = s.client.try_set_watchtower_bounty(&channel_id, &1_000);
+    assert_eq!(res, Err(Ok(Error::ChannelAlreadyClosed)));
+}
