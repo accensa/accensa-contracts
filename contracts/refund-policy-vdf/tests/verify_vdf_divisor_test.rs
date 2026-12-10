@@ -16,8 +16,11 @@ fn test_verify_vdf_with_zero_delay_succeeds() {
     let client = RefundPolicyClient::new(&env, &contract_id);
     let params = VdfPolicyParams { delay: 0 }.to_xdr(&env);
     let ctx = PolicyContext {
-        current_ledger: 10,
-        timestamp: 12345,
+        amount: 100,
+        merchant: soroban_sdk::testutils::Address::generate(&env),
+        paid_at_ledger: 10,
+        payment_ref: BytesN::from_array(&env, &[1u8; 32]),
+        vdf_proof: None,
     };
     assert_eq!(client.try_evaluate(&params, &ctx), Ok(Ok(())));
 }
