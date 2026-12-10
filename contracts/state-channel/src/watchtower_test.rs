@@ -160,7 +160,10 @@ fn bounty_set_and_reset_events_assert_exact_shape() {
     // Verify storage under Bounty key matches
     let stored_initial: Option<crate::watchtower::WatchtowerBounty> =
         s.env.as_contract(&contract, || {
-            s.env.storage().instance().get(&DataKey::Bounty(channel_id))
+            s.env
+                .storage()
+                .persistent()
+                .get(&DataKey::Bounty(channel_id))
         });
     assert_eq!(
         stored_initial,
@@ -184,7 +187,10 @@ fn bounty_set_and_reset_events_assert_exact_shape() {
 
     let stored_reset: Option<crate::watchtower::WatchtowerBounty> =
         s.env.as_contract(&contract, || {
-            s.env.storage().instance().get(&DataKey::Bounty(channel_id))
+            s.env
+                .storage()
+                .persistent()
+                .get(&DataKey::Bounty(channel_id))
         });
     assert_eq!(
         stored_reset,
@@ -208,7 +214,10 @@ fn watchtower_reward_event_matches_balance_and_pins_bounty_key_lifecycle() {
     // Before counter-evidence, watchtower is None in storage
     let stored_before: Option<crate::watchtower::WatchtowerBounty> =
         s.env.as_contract(&contract, || {
-            s.env.storage().instance().get(&DataKey::Bounty(channel_id))
+            s.env
+                .storage()
+                .persistent()
+                .get(&DataKey::Bounty(channel_id))
         });
     assert_eq!(
         stored_before,
@@ -231,7 +240,10 @@ fn watchtower_reward_event_matches_balance_and_pins_bounty_key_lifecycle() {
     // After counter-evidence accepted, watchtower field is recorded in storage
     let stored_after_counter: Option<crate::watchtower::WatchtowerBounty> =
         s.env.as_contract(&contract, || {
-            s.env.storage().instance().get(&DataKey::Bounty(channel_id))
+            s.env
+                .storage()
+                .persistent()
+                .get(&DataKey::Bounty(channel_id))
         });
     assert_eq!(
         stored_after_counter,
@@ -272,7 +284,10 @@ fn watchtower_reward_event_matches_balance_and_pins_bounty_key_lifecycle() {
     // Post-payment state under Bounty key: watchtower is cleared to None (one-shot), reward_bps preserved
     let stored_post_payment: Option<crate::watchtower::WatchtowerBounty> =
         s.env.as_contract(&contract, || {
-            s.env.storage().instance().get(&DataKey::Bounty(channel_id))
+            s.env
+                .storage()
+                .persistent()
+                .get(&DataKey::Bounty(channel_id))
         });
     assert_eq!(
         stored_post_payment,
