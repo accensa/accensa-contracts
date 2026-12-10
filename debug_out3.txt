@@ -1,0 +1,46 @@
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> contracts/common/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+17 ~ telemetry = []
+18 + [lints]
+19 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+17 ~ telemetry = []
+18 + [lints]
+   |
+warning: `accensa-common` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> contracts/multisig-account/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+30 ~ ed25519-dalek = "3.0"
+31 + [lints]
+32 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+30 ~ ed25519-dalek = "3.0"
+31 + [lints]
+   |
+warning: `multisig-account` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> contracts/testutils/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+ 9 ~ soroban-sdk = { workspace = true, features = ["testutils"] }
+10 + [lints]
+11 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+ 9 ~ soroban-sdk = { workspace = true, features = ["testutils"] }
+10 + [lints]
+   |
+warning: `testutils` (manifest) generated 1 warning
+    Blocking waiting for file lock on build directory

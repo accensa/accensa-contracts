@@ -1,0 +1,195 @@
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> contracts/common/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+17 ~ telemetry = []
+18 + [lints]
+19 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+17 ~ telemetry = []
+18 + [lints]
+   |
+warning: `accensa-common` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> contracts/multisig-account/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+30 ~ ed25519-dalek = "3.0"
+31 + [lints]
+32 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+30 ~ ed25519-dalek = "3.0"
+31 + [lints]
+   |
+warning: `multisig-account` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> contracts/testutils/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+ 9 ~ soroban-sdk = { workspace = true, features = ["testutils"] }
+10 + [lints]
+11 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+ 9 ~ soroban-sdk = { workspace = true, features = ["testutils"] }
+10 + [lints]
+   |
+warning: `testutils` (manifest) generated 1 warning
+   Compiling state-channel v0.1.0 (/Volumes/D（工作）/MacMiniData/infero_workspace/accensa-contracts-fix/contracts/state-channel)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4m 12s
+     Running unittests src/lib.rs (target/debug/build/state-channel/66080ee47a451b08/out/state_channel-66080ee47a451b08)
+
+running 142 tests
+test close_test::only_the_receiver_can_register_its_key - should panic ... ok
+test close_test::finalized_channel_cannot_be_mutually_closed ... ok
+test close_test::only_the_receiver_can_set_the_bounty - should panic ... ok
+test close_test::mutual_close_reclaims_channel_storage ... ok
+test close_test::mutual_close_pays_both_parties_immediately ... ok
+test close_test::mutual_close_requires_a_registered_receiver_key ... ok
+test close_test::corrupted_sender_signature_is_rejected - should panic ... ok
+test close_test::mutual_close_bypasses_an_active_dispute_window ... ok
+test close_test::receiver_key_is_gone_once_mutual_close_deletes_the_channel ... ok
+test close_test::corrupted_receiver_signature_is_rejected - should panic ... ok
+test crypto_test::a_fully_valid_batch_verifies ... ok
+test crypto_test::length_mismatch_is_rejected_without_touching_the_host ... ok
+test crypto_test::one_forged_signature_aborts_the_whole_batch - should panic ... ok
+test crypto_test::test_ensure_window_open_and_elapsed ... ok
+test close_test::set_bounty_keeps_the_recorded_watchtower_when_the_reward_changes ... ok
+test crypto_test::test_take_reward_coverage ... ok
+test delegation_test::test_delegated_state_corrupted_ephemeral_signature_panics - should panic ... ok
+test delegation_test::test_delegation_certificate_happy_path ... ok
+test delegation_test::test_delegation_corrupted_master_signature_panics - should panic ... ok
+test delegation_test::test_delegation_expired_ledger_sequence_rejected ... ok
+test delegation_test::test_delegation_wrong_channel_rejected ... ok
+test delegation_test::test_delegation_wildcard_channel_accepted_for_any_channel ... ok
+test close_test::receiver_key_is_none_until_registered_and_scoped_to_its_channel ... ok
+test close_test::receiver_key_reads_the_replacement_after_re_registration ... ok
+test close_test::split_must_add_up_to_the_escrow ... ok
+test close_test::signatures_over_a_different_split_do_not_verify ... ok
+test close_test::set_bounty_needs_an_existing_channel_that_is_not_finalized ... ok
+test close_test::set_bounty_caps_the_reward_at_twenty_percent ... ok
+test close_test::signing_with_the_same_key_twice_is_rejected ... ok
+test close_test::set_bounty_stores_the_reward_and_publishes_the_event ... ok
+test hashlock_overflow_test::overflowing_reservation_sum_returns_typed_error ... ok
+test hashlock_test::close_with_preimage_rejects_a_wrong_preimage_atomically ... ok
+test delegation_test::test_state_channel_delegated_update_and_close_lifecycle ... ok
+test hashlock_test::close_with_preimage_settles_the_invoice_without_waiting ... ok
+test hashlock_test::count_key_allocates_distinct_sequential_ids ... ok
+test hashlock_test::payment_cannot_exceed_free_escrow ... ok
+test hashlock_overflow_test::reservation_sum_stops_at_i128_max ... ok
+test hashlock_test::hashlock_reserved_equals_pending_sum_after_every_transition ... ok
+test hashlock_test::close_with_preimage_rejects_revealing_twice ... ok
+test hashlock_test::invalid_reveal_is_rejected_and_payment_stays_pending ... ok
+test hashlock_test::double_reveal_is_rejected ... ok
+test hashlock_test::payments_share_the_ceiling_with_htlcs ... ok
+test hashlock_test::unknown_payment_is_not_found ... ok
+test htlc_overflow_test::overflowing_reservation_sum_returns_typed_error ... ok
+test hashlock_test::sender_auth_is_required_to_lock_a_payment - should panic ... ok
+test hashlock_test::reveal_event_carries_the_hashlock_not_the_secret ... ok
+test hashlock_test::valid_reveal_credits_receiver_balance ... ok
+test htlc_test::hop_cannot_exceed_free_escrow ... ok
+test hashlock_test::refund_and_resolve_each_release_exactly_their_own_amount ... ok
+test htlc_test::lifecycle_event_tests::add_and_resolve_events_match_the_htlc_payload ... ok
+test htlc_overflow_test::reservation_sum_stops_at_i128_max ... ok
+test htlc_test::downstream_timeout_must_be_strictly_smaller ... ok
+test htlc_test::lifecycle_event_tests::timeout_emits_the_refund_event ... ok
+test htlc_test::timed_out_hop_refunds_to_sender ... ok
+test htlc_test::wrong_preimage_is_rejected ... ok
+test htlc_test::unknown_hop_is_not_found ... ok
+test htlc_test::timeout_must_be_in_the_future ... ok
+test htlc_test::multi_hop_route_resolves_with_preimage ... ok
+test multi_asset_test::invalid_deposits_are_rejected ... ok
+test multi_asset_test::close_publishes_the_state_updated_event_with_the_closed_phase ... ok
+test multi_asset_test::omitted_asset_is_rejected ... ok
+test multi_asset_test::open_channel_settles_only_after_expiry ... ok
+test multi_asset_test::ids_are_shared_with_single_asset_channels ... ok
+test multi_asset_test::settle_publishes_the_settled_event_and_the_balances_match_it ... ok
+test multi_asset_test::open_publishes_the_opened_event_with_every_deposit ... ok
+test multi_asset_test::newer_state_during_challenge_window_wins ... ok
+test nonce::tests::test_fresh_window_consumes_in_any_order ... ok
+test nonce::tests::test_out_of_order_arrival_does_not_block_siblings ... ok
+test nonce::tests::test_replay_of_consumed_nonce_fails ... ok
+test nonce::tests::test_slide_preserves_in_window_bits ... ok
+test nonce::tests::test_window_bit_exhaustion_slides_forward ... ok
+test multi_asset_test::open_escrows_every_asset ... ok
+test multi_asset_test::single_close_settles_all_assets_with_per_asset_conservation ... ok
+test multi_asset_test::stale_state_is_rejected ... ok
+test splice_test::splice_in_event_new_amount_matches_capacity_read_back ... ok
+test multi_asset_test::single_asset_and_multi_asset_channels_use_distinct_storage_keys ... ok
+test multi_asset_test::value_cannot_move_between_assets ... ok
+test multi_asset_test::update_after_challenge_window_is_rejected ... ok
+test multi_asset_test::update_publishes_the_state_updated_event_with_the_open_phase ... ok
+test splice_test::splice_in_raises_capacity_and_funds_it ... ok
+test multi_asset_test::state_signed_for_another_channel_is_rejected - should panic ... ok
+test multi_asset_test::substituted_currency_is_rejected ... ok
+test splice_test::splice_out_returns_free_funds_to_sender ... ok
+test splice_test::splice_rejects_non_positive_amounts ... ok
+test splice_test::splice_out_event_new_amount_matches_capacity_read_back ... ok
+test splice_test::splice_out_cannot_touch_reserved_escrow_emits_no_event ... ok
+test splice_test::splice_out_cannot_touch_reserved_escrow ... ok
+test splice_test::unknown_channel_is_not_found ... ok
+test splice_test::splice_rejects_non_positive_amounts_emits_no_event ... ok
+test test::test_balance_regression_rejected_with_fresh_nonce ... ok
+test test::test_claim_on_open_channel_fails ... ok
+test test::test_claim_zero_balance ... ok
+test test::test_close_already_closed_channel_fails ... ok
+test test::test_claim_during_dispute_window_fails ... ok
+test test::test_claim_after_dispute_window ... ok
+test test::test_close_channel ... ok
+test subchannel::tests::test_open_update_settle_subchannel ... ok
+test subchannel::tests::test_subchannel_exceeding_parent_escrow_fails ... ok
+test subchannel::tests::test_subchannel_cannot_settle_twice ... ok
+test test::test_config_getters ... ok
+test test::test_dispute_on_open_channel_fails ... ok
+test test::test_finalize_dispute_on_non_disputed_fails ... ok
+test test::test_full_lifecycle_dispute ... ok
+test test::test_finalize_dispute_before_window_fails ... ok
+test test::test_dispute_stale_nonce_fails ... ok
+test test::test_dispute_then_counter_evidence_then_finalize ... ok
+test test::test_dispute ... ok
+test test::test_dispute_extension_cap_is_enforced ... ok
+test test::test_initialize_twice_fails ... ok
+test test::test_open_channel_negative_amount_fails ... ok
+test test::test_initialize ... ok
+test test::test_open_channel ... ok
+test test::test_open_channel_capped_challenge_period ... ok
+test test::test_full_lifecycle_cooperative ... ok
+test test::test_open_channel_default_challenge_period ... ok
+test test::test_nonce_window_slide_rejects_behind_nonces ... ok
+test test::test_late_counter_proof_extends_the_dispute_window ... ok
+test test::test_open_channel_zero_amount_fails ... ok
+test test::test_out_of_order_nonce_arrival_accepted ... ok
+test test::test_reclaim_active_channel_fails ... ok
+test test::test_reclaim_closed_channel_fails ... ok
+test test::test_reclaim_expired_channel ... ok
+test test::test_submit_counter_evidence_after_dispute_window_fails ... ok
+test test::test_replayed_nonce_rejected_after_out_of_order_use ... ok
+test test::test_multiple_channels ... ok
+test test::test_update_state_on_closed_channel_fails ... ok
+test test::verify_zk_commitment_tests::value_exceeding_channel_balance_returns_invalid_amount ... ok
+test test::test_update_state ... ok
+test test::test_update_state_exceeds_amount_fails ... ok
+test test::verify_zk_commitment_tests::negative_value_returns_invalid_amount ... ok
+test test::test_update_state_stale_nonce_fails ... ok
+test test::verify_zk_commitment_tests::valid_commitment_on_open_channel_returns_ok ... ok
+test test::verify_zk_commitment_tests::commitment_on_closed_channel_returns_channel_not_open ... ok
+test test::test_submit_counter_evidence_on_non_disputed_fails ... ok
+test watchtower_test::bounty_is_capped ... ok
+test test::verify_zk_commitment_tests::flipped_blinding_factor_byte_returns_invalid_signature ... ok
+test watchtower_test::test_set_bounty_on_non_open_channel ... ok
+test watchtower_test::watchtower_reward_event_matches_balance_and_pins_bounty_key_lifecycle ... ok
+test watchtower_test::watchtower_is_paid_from_recovered_balance ... ok
+test watchtower_test::test_set_multiple_bounties_and_read ... ok
+test watchtower_test::bounty_without_watchtower_pays_receiver_in_full ... ok
+test watchtower_test::bounty_set_and_reset_events_assert_exact_shape ... ok
+
+test result: ok. 142 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.09s
+

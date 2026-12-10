@@ -1,0 +1,113 @@
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> contracts/common/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+17 ~ telemetry = []
+18 + [lints]
+19 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+17 ~ telemetry = []
+18 + [lints]
+   |
+warning: `accensa-common` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> contracts/multisig-account/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+30 ~ ed25519-dalek = "3.0"
+31 + [lints]
+32 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+30 ~ ed25519-dalek = "3.0"
+31 + [lints]
+   |
+warning: `multisig-account` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> contracts/testutils/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+ 9 ~ soroban-sdk = { workspace = true, features = ["testutils"] }
+10 + [lints]
+11 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+ 9 ~ soroban-sdk = { workspace = true, features = ["testutils"] }
+10 + [lints]
+   |
+warning: `testutils` (manifest) generated 1 warning
+    Blocking waiting for file lock on build directory
+   Compiling state-channel v0.1.0 (/Volumes/D（工作）/MacMiniData/infero_workspace/accensa-contracts-fix/contracts/state-channel)
+error[E0433]: cannot find `storage` in the crate root
+   --> contracts/state-channel/src/crypto_test.rs:109:48
+    |
+109 |         env.storage().persistent().set(&crate::storage::DataKey::Bounty(channel_id),
+    |                                                ^^^^^^^ could not find `storage` in the crate root
+    |
+help: consider importing this enum
+    |
+ 11 + use crate::DataKey;
+    |
+help: if you import `DataKey`, refer to it directly
+    |
+109 -         env.storage().persistent().set(&crate::storage::DataKey::Bounty(channel_id),
+109 +         env.storage().persistent().set(&DataKey::Bounty(channel_id),
+    |
+
+error[E0433]: cannot find `storage` in the crate root
+   --> contracts/state-channel/src/crypto_test.rs:130:48
+    |
+130 |         env.storage().persistent().set(&crate::storage::DataKey::Bounty(channel_id + 1),
+    |                                                ^^^^^^^ could not find `storage` in the crate root
+    |
+help: consider importing this enum
+    |
+ 11 + use crate::DataKey;
+    |
+help: if you import `DataKey`, refer to it directly
+    |
+130 -         env.storage().persistent().set(&crate::storage::DataKey::Bounty(channel_id + 1),
+130 +         env.storage().persistent().set(&DataKey::Bounty(channel_id + 1),
+    |
+
+error[E0433]: cannot find `storage` in the crate root
+   --> contracts/state-channel/src/crypto_test.rs:142:48
+    |
+142 |         env.storage().persistent().set(&crate::storage::DataKey::Bounty(channel_id + 2),
+    |                                                ^^^^^^^ could not find `storage` in the crate root
+    |
+help: consider importing this enum
+    |
+ 11 + use crate::DataKey;
+    |
+help: if you import `DataKey`, refer to it directly
+    |
+142 -         env.storage().persistent().set(&crate::storage::DataKey::Bounty(channel_id + 2),
+142 +         env.storage().persistent().set(&DataKey::Bounty(channel_id + 2),
+    |
+
+error[E0433]: cannot find `storage` in the crate root
+   --> contracts/state-channel/src/crypto_test.rs:153:48
+    |
+153 |         env.storage().persistent().set(&crate::storage::DataKey::Bounty(channel_id + 3),
+    |                                                ^^^^^^^ could not find `storage` in the crate root
+    |
+help: consider importing this enum
+    |
+ 11 + use crate::DataKey;
+    |
+help: if you import `DataKey`, refer to it directly
+    |
+153 -         env.storage().persistent().set(&crate::storage::DataKey::Bounty(channel_id + 3),
+153 +         env.storage().persistent().set(&DataKey::Bounty(channel_id + 3),
+    |
+
+For more information about this error, try `rustc --explain E0433`.
+error: could not compile `state-channel` (lib test) due to 4 previous errors
