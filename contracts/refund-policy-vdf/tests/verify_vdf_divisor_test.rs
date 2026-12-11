@@ -17,6 +17,8 @@ fn test_verify_vdf_with_zero_delay_succeeds() {
     let client = RefundPolicyClient::new(&env, &contract_id);
     let params = VdfPolicyParams { delay: 0 }.to_xdr(&env);
     let ctx = PolicyContext {
+        current_ledger: 0,
+        timestamp: 0,
         amount: 100,
         
         paid_at_ledger: 10,
