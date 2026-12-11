@@ -66,7 +66,14 @@ fn key(channel_id: u64) -> DataKey {
 }
 
 fn load(env: &Env, channel_id: u64) -> Option<WatchtowerBounty> {
-    env.storage().instance().get(&key(channel_id))
+    let k = key(channel_id);
+    let val: Option<WatchtowerBounty> = env.storage().persistent().get(&k);
+    if val.is_some() {
+        env.storage()
+            .persistent()
+            .extend_ttl(&k, crate::TTL_THRESHOLD, crate::TTL_EXTEND);
+    }
+    val
 }
 
 /// The configured reward for `channel_id`, in basis points (`0` if unset).
@@ -75,13 +82,17 @@ pub(crate) fn reward_bps(env: &Env, channel_id: u64) -> u32 {
 }
 
 fn store(env: &Env, channel_id: u64, bounty: &WatchtowerBounty) {
-    env.storage().instance().set(&key(channel_id), bounty);
+    let k = key(channel_id);
+    env.storage().persistent().set(&k, bounty);
+    env.storage()
+        .persistent()
+        .extend_ttl(&k, crate::TTL_THRESHOLD, crate::TTL_EXTEND);
 }
 
 /// Configure (or update) the bounty on `channel_id`. Receiver-authorized.
 pub(crate) fn set_bounty(env: &Env, channel_id: u64, reward_bps: u32) -> Result<(), Error> {
     let channel = crate::StateChannel::get_channel(env.clone(), channel_id)?;
-    if channel.phase == ChannelPhase::Finalized {
+    if channel.phase != ChannelPhase::Open {
         return Err(Error::ChannelAlreadyClosed);
     }
     channel.receiver.require_auth();

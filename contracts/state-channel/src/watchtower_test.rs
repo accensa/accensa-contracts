@@ -160,7 +160,10 @@ fn bounty_set_and_reset_events_assert_exact_shape() {
     // Verify storage under Bounty key matches
     let stored_initial: Option<crate::watchtower::WatchtowerBounty> =
         s.env.as_contract(&contract, || {
-            s.env.storage().instance().get(&DataKey::Bounty(channel_id))
+            s.env
+                .storage()
+                .persistent()
+                .get(&DataKey::Bounty(channel_id))
         });
     assert_eq!(
         stored_initial,
@@ -184,7 +187,10 @@ fn bounty_set_and_reset_events_assert_exact_shape() {
 
     let stored_reset: Option<crate::watchtower::WatchtowerBounty> =
         s.env.as_contract(&contract, || {
-            s.env.storage().instance().get(&DataKey::Bounty(channel_id))
+            s.env
+                .storage()
+                .persistent()
+                .get(&DataKey::Bounty(channel_id))
         });
     assert_eq!(
         stored_reset,
@@ -208,7 +214,10 @@ fn watchtower_reward_event_matches_balance_and_pins_bounty_key_lifecycle() {
     // Before counter-evidence, watchtower is None in storage
     let stored_before: Option<crate::watchtower::WatchtowerBounty> =
         s.env.as_contract(&contract, || {
-            s.env.storage().instance().get(&DataKey::Bounty(channel_id))
+            s.env
+                .storage()
+                .persistent()
+                .get(&DataKey::Bounty(channel_id))
         });
     assert_eq!(
         stored_before,
@@ -231,7 +240,10 @@ fn watchtower_reward_event_matches_balance_and_pins_bounty_key_lifecycle() {
     // After counter-evidence accepted, watchtower field is recorded in storage
     let stored_after_counter: Option<crate::watchtower::WatchtowerBounty> =
         s.env.as_contract(&contract, || {
-            s.env.storage().instance().get(&DataKey::Bounty(channel_id))
+            s.env
+                .storage()
+                .persistent()
+                .get(&DataKey::Bounty(channel_id))
         });
     assert_eq!(
         stored_after_counter,
@@ -272,7 +284,10 @@ fn watchtower_reward_event_matches_balance_and_pins_bounty_key_lifecycle() {
     // Post-payment state under Bounty key: watchtower is cleared to None (one-shot), reward_bps preserved
     let stored_post_payment: Option<crate::watchtower::WatchtowerBounty> =
         s.env.as_contract(&contract, || {
-            s.env.storage().instance().get(&DataKey::Bounty(channel_id))
+            s.env
+                .storage()
+                .persistent()
+                .get(&DataKey::Bounty(channel_id))
         });
     assert_eq!(
         stored_post_payment,
@@ -281,4 +296,33 @@ fn watchtower_reward_event_matches_balance_and_pins_bounty_key_lifecycle() {
             watchtower: None,
         })
     );
+}
+
+#[test]
+fn test_set_multiple_bounties_and_read() {
+    let s = setup();
+    let channel_id_1 = s.open(1_000, 100);
+    let channel_id_2 = s.open(2_000, 100);
+
+    // Set distinct bounties on different channels
+    assert_eq!(s.client.set_watchtower_bounty(&channel_id_1, &1_000), ());
+    assert_eq!(s.client.set_watchtower_bounty(&channel_id_2, &1_500), ());
+
+    // Read and verify they are stored and retrieved correctly
+    assert_eq!(s.client.get_watchtower_bounty(&channel_id_1), 1_000);
+    assert_eq!(s.client.get_watchtower_bounty(&channel_id_2), 1_500);
+}
+
+#[test]
+fn test_set_bounty_on_non_open_channel() {
+    let s = setup();
+    let channel_id = s.open(1_000, 100);
+
+    // Close the channel
+    let state = s.state(1, 100);
+    s.client.close_channel(&channel_id, &state, &s.sign(1, 100));
+
+    // Attempt to set a bounty on a closed channel
+    let res = s.client.try_set_watchtower_bounty(&channel_id, &1_000);
+    assert_eq!(res, Err(Ok(Error::ChannelAlreadyClosed)));
 }

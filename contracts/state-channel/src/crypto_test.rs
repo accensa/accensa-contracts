@@ -106,7 +106,7 @@ fn test_take_reward_coverage() {
         assert_eq!(take_reward(&env, channel_id, 1_000), Ok((0, 1_000, None)));
 
         // 2. Bounty set with no watchtower returns zero reward
-        env.storage().instance().set(
+        env.storage().persistent().set(
             &crate::DataKey::Bounty(channel_id),
             &crate::watchtower::WatchtowerBounty {
                 reward_bps: 500,
@@ -128,7 +128,7 @@ fn test_take_reward_coverage() {
         assert_eq!(take_reward(&env, channel_id, 10_000), Ok((0, 10_000, None)));
 
         // 6. Zero reward bps clears watchtower and returns zero reward
-        env.storage().instance().set(
+        env.storage().persistent().set(
             &crate::DataKey::Bounty(channel_id + 1),
             &crate::watchtower::WatchtowerBounty {
                 reward_bps: 0,
@@ -141,7 +141,7 @@ fn test_take_reward_coverage() {
         );
 
         // 7. Non-positive receiver payout clears watchtower and returns zero reward
-        env.storage().instance().set(
+        env.storage().persistent().set(
             &crate::DataKey::Bounty(channel_id + 2),
             &crate::watchtower::WatchtowerBounty {
                 reward_bps: 500,
@@ -153,7 +153,7 @@ fn test_take_reward_coverage() {
         assert_eq!(take_reward(&env, channel_id + 2, -100), Ok((0, -100, None)));
 
         // 8. Math overflow on multiplication returns MathOverflow error
-        env.storage().instance().set(
+        env.storage().persistent().set(
             &crate::DataKey::Bounty(channel_id + 3),
             &crate::watchtower::WatchtowerBounty {
                 reward_bps: 500,

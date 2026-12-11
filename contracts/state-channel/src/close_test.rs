@@ -510,7 +510,7 @@ fn set_bounty_keeps_the_recorded_watchtower_when_the_reward_changes() {
     s.env.as_contract(&s.contract, || {
         assert_eq!(watchtower::reward_bps(&s.env, id), 1_500);
         let stored: Option<watchtower::WatchtowerBounty> =
-            s.env.storage().instance().get(&DataKey::Bounty(id));
+            s.env.storage().persistent().get(&DataKey::Bounty(id));
         assert_eq!(
             stored,
             Some(watchtower::WatchtowerBounty {
