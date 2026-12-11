@@ -20,11 +20,11 @@ fn test_verify_vdf_with_zero_delay_succeeds() {
         current_ledger: 0,
         timestamp: 0,
         amount: 100,
-        
+
         paid_at_ledger: 10,
-        
+
         payment_ref: BytesN::from_array(&env, &[1u8; 32]),
-        
+
         vdf_proof: None,
     };
     assert_eq!(client.try_evaluate(&params, &ctx), Ok(Ok(())));
