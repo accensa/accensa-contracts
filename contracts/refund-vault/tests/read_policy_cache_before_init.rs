@@ -35,8 +35,9 @@ fn read_policy_cache_missing_token_returns_not_initialized() {
     });
 
     let res = client.try_refund(
-        &BytesN::from_array(&env, &[1u8; 32]),
         &merchant,
+        &BytesN::from_array(&env, &[1u8; 32]),
+        &Address::generate(&env),
         &100,
         &10,
         &100,
