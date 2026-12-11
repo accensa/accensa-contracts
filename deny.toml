@@ -14,6 +14,7 @@
 # (which caches `target`) also caches the database between runs.
 db-path = "target/advisory-dbs"
 ignore = [
+    { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend bug in curve25519-dalek. Not applicable to Soroban WASM targets." },
     { id = "RUSTSEC-2024-0436", reason = "paste is an unmaintained build-time proc-macro reached through ark-ff -> ark-bls12-381 in soroban-env-host's curve support. It is a proc-macro (no runtime code in any contract wasm) and has no safe upgrade. Re-review when soroban-sdk's env-host drops ark-ff or ark-ff replaces paste. Review by 2027-01-15." },
     { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5.5 is pinned by refund-policy-vdf's VDF arithmetic and by the k256/p256/elliptic-curve 0.13 stack in soroban-env-host 27.x; the fixed 0.7.6 line is semver-incompatible with that tree (`cargo update -p crypto-bigint --precise 0.7.6` fails), so only a soroban-sdk bump can clear it. The advisory concerns secret-dependent timing in operations this tree runs on public inputs only: VDF challenges/proofs and the RSA modulus (whose factors are discarded), plus host-side signature verification of public signatures. Re-review when soroban-sdk ships an elliptic-curve 0.14 / crypto-bigint 0.7 tree. Review by 2026-12-31." },
 ]
