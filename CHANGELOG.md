@@ -9,6 +9,12 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
+- **`privacy` (issues #1205, #1206): require creator auth on escrow creation and keep failed proofs non-destructive.**
+  `create_escrow` now takes an authorizing `creator: Address`, calls `creator.require_auth()`, and records `creator` on `Escrow`. `verify_escrow` no longer transitions an escrow to terminal `Rejected` when a proof fails, leaving it `Pending` so a subsequent valid proof can succeed.
+
+- **`treasury` (issues #1207, #1208): emit actual swept principal and reject overflowing vesting schedules.**
+  `sweep_revenue` now emits and returns the actual amount deployed by `strategies::rebalance` instead of the raw pre-sweep `excess`. `VestingSchedule::is_valid` now checks `start.checked_add(duration).is_some()`, so `add_schedule` rejects schedules whose end timestamp overflows `u64`.
+
 - **`treasury`, `refund-vault-factory` (issue #583): return typed admin-guard errors.**
   Both `require_admin` implementations now return `Error::NotInitialized` when no admin is stored instead of trapping via `.expect(...)`; admin authorization is unchanged. The factory's `set_time_policy_contract` and `set_vdf_policy_contract` now propagate the error through `Result<(), Error>`. Added `admin_guard_test::admin_only_returns_not_initialized_on_a_fresh_instance` in both crates.
 
