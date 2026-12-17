@@ -12,6 +12,7 @@
 use soroban_sdk::{testutils::Address as _, Address, Env};
 
 use crate::test_helpers::vault_init;
+use crate::yield_tests::{MockYieldStrategy, MockYieldStrategyClient};
 use crate::{DataKey, Error, RefundVault, RefundVaultClient};
 
 #[test]
@@ -28,9 +29,10 @@ fn deploy_to_yield_without_a_stored_token_returns_not_initialized() {
     let vault = RefundVaultClient::new(&env, &vault_id);
 
     // A whitelisted, active strategy: the pause, amount, admin and strategy
-    // arms all pass, so the call reaches the token read. The address is never
-    // invoked — the deployment fails before any transfer.
-    let strategy = Address::generate(&env);
+    // arms all pass, so the call reaches the token read. The deposit never
+    // runs because the deployment fails before any transfer.
+    let strategy = env.register(MockYieldStrategy, ());
+    MockYieldStrategyClient::new(&env, &strategy).initialize(&token, &vault_id);
     vault.approve_yield_strategy(&strategy);
     vault.set_yield_strategy(&strategy);
 

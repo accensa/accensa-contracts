@@ -112,6 +112,9 @@ impl MockStrategy {
     pub fn total_balance(_env: Env) -> i128 {
         0
     }
+    pub fn accrued_yield(_env: Env) -> i128 {
+        0
+    }
 }
 
 // Baseline: 11_128_842 CPU instructions measured on 2026-10-16.

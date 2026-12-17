@@ -204,6 +204,9 @@ pub enum Error {
     InvalidTierLadder = 331,
     /// No randomness committed yet for the VDF round.
     RandomnessNotFound = 332,
+    /// The candidate yield strategy contract does not expose the required
+    /// [`YieldStrategy`](https://github.com/accensa/accensa-contracts) interface.
+    InvalidStrategyInterface = 333,
     /// A late counter-proof would extend the dispute window past the cap
     /// (issue #431). The window is bounded so a hostile party cannot stall
     /// settlement indefinitely by resubmitting newer states.

@@ -9,6 +9,14 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
+- **`governance` (issue #1066): unify proposal vote tallying.** `Governance::vote` (and `vote_anonymous`) now call `voting::accumulate_quadratic_weight` instead of duplicating inline yes/no weight updates; the unused-code annotation is removed. Tests assert yes/no tallies and dissent tracking stay consistent.
+
+- **`refund-vault` (issue #1071): validate yield strategy interface.** `approve_yield_strategy` and `deploy_to_yield` probe the read-only strategy endpoints (`total_balance`, `accrued_yield`) with `try_invoke_contract` and reject incompatible contracts or plain addresses with the new `Error::InvalidStrategyInterface` (code 333), before any float is transferred.
+
+- **`state-channel` (issue #1072): domain-separate state signatures and nonces by channel id.** `NonceWindow` now records its `channel_id`, `open_channel` creates a fresh window bound to the assigned channel id, and `state_payload` includes the channel id so signatures from an earlier channel lifecycle cannot be replayed on a newly opened channel.
+
+- **`docs` (issue #1073): document multisig timelock and guardian security.** `docs/SECURITY_MODEL.md` gains a multisig timelock and guardian trust section plus compromised-signer/rogue-proposal mitigations, and `docs/MULTISIG_SECURITY.md` documents the queue lifecycle, delay bounds, guardian roles, and emergency runbooks.
+
 - **`treasury`, `refund-vault-factory` (issue #583): return typed admin-guard errors.**
   Both `require_admin` implementations now return `Error::NotInitialized` when no admin is stored instead of trapping via `.expect(...)`; admin authorization is unchanged. The factory's `set_time_policy_contract` and `set_vdf_policy_contract` now propagate the error through `Result<(), Error>`. Added `admin_guard_test::admin_only_returns_not_initialized_on_a_fresh_instance` in both crates.
 

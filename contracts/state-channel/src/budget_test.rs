@@ -97,12 +97,13 @@ impl<'a> Setup<'a> {
         (s_sig, r_sig)
     }
 
-    fn sign_update(&self, state: &StateUpdate) -> BytesN<64> {
+    fn sign_update(&self, channel_id: u64, state: &StateUpdate) -> BytesN<64> {
         let pk = pubkey(self.env, &self.sender_sk).to_array();
-        let mut msg = [0u8; 56];
+        let mut msg = [0u8; 64];
         msg[..32].copy_from_slice(&pk);
-        msg[32..40].copy_from_slice(&state.nonce.to_be_bytes());
-        msg[40..56].copy_from_slice(&state.balance.to_be_bytes());
+        msg[32..40].copy_from_slice(&channel_id.to_be_bytes());
+        msg[40..48].copy_from_slice(&state.nonce.to_be_bytes());
+        msg[48..64].copy_from_slice(&state.balance.to_be_bytes());
         BytesN::from_array(self.env, &self.sender_sk.sign(&msg).to_bytes())
     }
 }
@@ -138,7 +139,7 @@ fn budget_close_channel() {
         nonce: 1,
         balance: 500,
     };
-    let sig = s.sign_update(&state);
+    let sig = s.sign_update(id, &state);
 
     env.cost_estimate().budget().reset_unlimited();
     s.client.close_channel(&id, &state, &sig);

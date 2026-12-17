@@ -89,7 +89,7 @@ use soroban_sdk::{
     BytesN, Env, Symbol, Val, Vec,
 };
 
-use voting::{quadratic_weight, register_deposit};
+use voting::{accumulate_quadratic_weight, quadratic_weight, register_deposit};
 
 contractmeta!(key = "name", val = "Governance");
 contractmeta!(key = "version", val = env!("CARGO_PKG_VERSION"));
@@ -553,10 +553,8 @@ impl Governance {
             .temporary()
             .extend_ttl(&voted_key, remaining_ttl, remaining_ttl);
 
-        if support {
-            proposal.yes_weight = proposal.yes_weight.saturating_add(weight);
-        } else {
-            proposal.no_weight = proposal.no_weight.saturating_add(weight);
+        accumulate_quadratic_weight(&mut proposal, weight, support);
+        if !support {
             // Record dissent so this member can ragequit if the proposal is
             // later approved (issue #411). The marker outlives the voting
             // window by the full ragequit window plus grace, so it is still
@@ -702,11 +700,7 @@ impl Governance {
         env.storage()
             .temporary()
             .extend_ttl(&image_key, remaining_ttl, remaining_ttl);
-        if support {
-            proposal.yes_weight = proposal.yes_weight.saturating_add(weight);
-        } else {
-            proposal.no_weight = proposal.no_weight.saturating_add(weight);
-        }
+        accumulate_quadratic_weight(&mut proposal, weight, support);
         env.storage().persistent().set(&key, &proposal);
         AnonymousVoteCast {
             proposal_id,

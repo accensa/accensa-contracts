@@ -65,7 +65,69 @@ fn register_mock_strategy(env: &Env, vault: &RefundVaultClient, token: &Address)
     id
 }
 
+// ── Mock: a contract that does not implement the strategy interface ──────
+
+#[contract]
+pub struct NotAStrategy;
+
+#[contractimpl]
+impl NotAStrategy {
+    pub fn unrelated(_env: Env) -> i128 {
+        42
+    }
+}
+
 // ── Whitelist ─────────────────────────────────────────────────────────────
+
+#[test]
+fn test_approve_rejects_incompatible_contract() {
+    let (env, vault, _merchant, _token, _strategy, _tc) = setup_with_strategy(0, 10_000);
+    let dummy = env.register(NotAStrategy, ());
+
+    assert_eq!(
+        vault.try_approve_yield_strategy(&dummy),
+        Err(Ok(Error::InvalidStrategyInterface))
+    );
+    assert!(!vault.is_strategy_approved(&dummy));
+}
+
+#[test]
+fn test_approve_rejects_plain_address_without_strategy_methods() {
+    let (env, vault, _merchant, _token, _strategy, _tc) = setup_with_strategy(0, 10_000);
+    let dummy = Address::generate(&env);
+
+    assert_eq!(
+        vault.try_approve_yield_strategy(&dummy),
+        Err(Ok(Error::InvalidStrategyInterface))
+    );
+    assert!(!vault.is_strategy_approved(&dummy));
+}
+
+#[test]
+fn test_deploy_to_yield_rejects_incompatible_active_strategy() {
+    use crate::DataKey;
+
+    let (env, vault, merchant, _token, _strategy, tc) = setup_with_strategy(0, 10_000);
+    let dummy = env.register(NotAStrategy, ());
+
+    // Force the incompatible address into the approved and active slots, as
+    // an earlier approval or direct storage write could have left it.
+    env.as_contract(&vault.address, || {
+        env.storage()
+            .persistent()
+            .set(&DataKey::ApprovedStrategy(dummy.clone()), &true);
+    });
+    vault.set_yield_strategy(&dummy);
+    vault.deposit(&merchant, &1_000_000, &None);
+
+    let before = tc.balance(&vault.address);
+    assert_eq!(
+        vault.try_deploy_to_yield(&100_000),
+        Err(Ok(Error::InvalidStrategyInterface))
+    );
+    assert_eq!(tc.balance(&vault.address), before);
+    assert_eq!(vault.get_yield_info().deployed_principal, 0);
+}
 
 #[test]
 fn test_set_unapproved_strategy_fails() {

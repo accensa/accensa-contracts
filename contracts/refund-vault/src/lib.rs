@@ -2454,6 +2454,10 @@ impl RefundVault {
         if !strategy::is_approved(&env, &strategy) {
             return Err(Error::StrategyNotApproved);
         }
+        // Re-check the interface before any tokens leave the vault, so a
+        // whitelisted address that no longer (or never did) implement the
+        // strategy interface cannot trap the transferred float.
+        strategy::validate_interface(&env, &strategy)?;
 
         let token_addr: Address = env
             .storage()

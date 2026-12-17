@@ -30,11 +30,13 @@ fn sign_state(
     env: &Env,
     ephemeral_sk: &SigningKey,
     sender_pubkey: &BytesN<32>,
+    channel_id: u64,
     nonce: u64,
     balance: i128,
 ) -> BytesN<64> {
     let mut buf = std::vec::Vec::new();
     buf.extend_from_slice(&sender_pubkey.to_array());
+    buf.extend_from_slice(&channel_id.to_be_bytes());
     buf.extend_from_slice(&nonce.to_be_bytes());
     buf.extend_from_slice(&balance.to_be_bytes());
     let sig = ephemeral_sk.sign(&buf);
@@ -259,7 +261,7 @@ fn test_state_channel_delegated_update_and_close_lifecycle() {
         nonce: 1,
         balance: 1_000,
     };
-    let state_1_sig = sign_state(&env, &ephemeral_sk, &master_pk, 1, 1_000);
+    let state_1_sig = sign_state(&env, &ephemeral_sk, &master_pk, channel_id, 1, 1_000);
 
     client.update_state_delegated(&channel_id, &state_1, &state_1_sig, &cert, &cert_sig);
 
@@ -272,7 +274,7 @@ fn test_state_channel_delegated_update_and_close_lifecycle() {
         nonce: 2,
         balance: 2_500,
     };
-    let state_2_sig = sign_state(&env, &ephemeral_sk, &master_pk, 2, 2_500);
+    let state_2_sig = sign_state(&env, &ephemeral_sk, &master_pk, channel_id, 2, 2_500);
 
     client.close_channel_delegated(&channel_id, &state_2, &state_2_sig, &cert, &cert_sig);
 

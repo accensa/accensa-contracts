@@ -145,12 +145,14 @@ fn sign_state(
     env: &Env,
     sk: &SigningKey,
     sender_pubkey: &BytesN<32>,
+    channel_id: u64,
     state: &StateUpdate,
 ) -> BytesN<64> {
-    let mut msg = [0u8; 56];
+    let mut msg = [0u8; 64];
     msg[..32].copy_from_slice(&sender_pubkey.to_array());
-    msg[32..40].copy_from_slice(&state.nonce.to_be_bytes());
-    msg[40..56].copy_from_slice(&state.balance.to_be_bytes());
+    msg[32..40].copy_from_slice(&channel_id.to_be_bytes());
+    msg[40..48].copy_from_slice(&state.nonce.to_be_bytes());
+    msg[48..64].copy_from_slice(&state.balance.to_be_bytes());
     let sig = sk.sign(&msg);
     BytesN::from_array(env, &sig.to_bytes())
 }
@@ -173,7 +175,7 @@ fn create_channel_natural_phase(fx: &Fixture, target_phase: ChannelPhase) -> u64
                 nonce: 1,
                 balance: 1_000,
             };
-            let sig = sign_state(&fx.env, &fx.sk, &fx.sender_pubkey, &state);
+            let sig = sign_state(&fx.env, &fx.sk, &fx.sender_pubkey, channel_id, &state);
             fx.client.close_channel(&channel_id, &state, &sig);
             assert_eq!(
                 fx.client.get_channel(&channel_id).phase,
@@ -186,14 +188,14 @@ fn create_channel_natural_phase(fx: &Fixture, target_phase: ChannelPhase) -> u64
                 nonce: 1,
                 balance: 1_000,
             };
-            let sig1 = sign_state(&fx.env, &fx.sk, &fx.sender_pubkey, &state1);
+            let sig1 = sign_state(&fx.env, &fx.sk, &fx.sender_pubkey, channel_id, &state1);
             fx.client.close_channel(&channel_id, &state1, &sig1);
 
             let state2 = StateUpdate {
                 nonce: 2,
                 balance: 2_000,
             };
-            let sig2 = sign_state(&fx.env, &fx.sk, &fx.sender_pubkey, &state2);
+            let sig2 = sign_state(&fx.env, &fx.sk, &fx.sender_pubkey, channel_id, &state2);
             fx.client.dispute(&channel_id, &state2, &sig2);
             assert_eq!(
                 fx.client.get_channel(&channel_id).phase,
@@ -206,7 +208,7 @@ fn create_channel_natural_phase(fx: &Fixture, target_phase: ChannelPhase) -> u64
                 nonce: 1,
                 balance: 1_000,
             };
-            let sig = sign_state(&fx.env, &fx.sk, &fx.sender_pubkey, &state);
+            let sig = sign_state(&fx.env, &fx.sk, &fx.sender_pubkey, channel_id, &state);
             fx.client.close_channel(&channel_id, &state, &sig);
             let ch = fx.client.get_channel(&channel_id);
             fx.env
@@ -268,7 +270,7 @@ fn invoke_entry_point(fx: &Fixture, channel_id: u64, entry_point: EntryPoint) ->
         nonce: candidate_nonce,
         balance: candidate_balance,
     };
-    let sig = sign_state(&fx.env, &fx.sk, &fx.sender_pubkey, &state);
+    let sig = sign_state(&fx.env, &fx.sk, &fx.sender_pubkey, channel_id, &state);
 
     let res = match entry_point {
         EntryPoint::UpdateState => fx.client.try_update_state(&channel_id, &state, &sig),
@@ -374,7 +376,7 @@ fn test_close_channel_phase_rejections() {
         nonce: 1,
         balance: 100,
     };
-    let sig = sign_state(&fx.env, &fx.sk, &fx.sender_pubkey, &state);
+    let sig = sign_state(&fx.env, &fx.sk, &fx.sender_pubkey, 0, &state);
 
     // Permitted: Open. Invalid: Closed, Disputed, Finalized -> Error::ChannelNotOpen.
     let invalid_cases = [
@@ -401,7 +403,7 @@ fn test_update_state_phase_rejections() {
         nonce: 1,
         balance: 100,
     };
-    let sig = sign_state(&fx.env, &fx.sk, &fx.sender_pubkey, &state);
+    let sig = sign_state(&fx.env, &fx.sk, &fx.sender_pubkey, 0, &state);
 
     // Permitted: Open. Invalid: Closed, Disputed, Finalized -> Error::ChannelNotOpen.
     let invalid_cases = [
@@ -428,7 +430,7 @@ fn test_dispute_phase_rejections() {
         nonce: 2,
         balance: 200,
     };
-    let sig = sign_state(&fx.env, &fx.sk, &fx.sender_pubkey, &state);
+    let sig = sign_state(&fx.env, &fx.sk, &fx.sender_pubkey, 0, &state);
 
     // Permitted: Closed. Invalid: Open, Disputed, Finalized -> Error::ChannelNotOpen.
     let invalid_cases = [
@@ -521,7 +523,7 @@ fn test_submit_counter_evidence_phase_rejections() {
         nonce: 3,
         balance: 300,
     };
-    let sig = sign_state(&fx.env, &fx.sk, &fx.sender_pubkey, &state);
+    let sig = sign_state(&fx.env, &fx.sk, &fx.sender_pubkey, 0, &state);
 
     // Permitted: Disputed. Invalid: Open, Closed, Finalized -> Error::ChannelNotOpen.
     let invalid_cases = [
@@ -563,7 +565,7 @@ fn test_full_lifecycle_and_transition_invariants() {
         nonce: 1,
         balance: 100,
     };
-    let dummy_sig = sign_state(&fx.env, &fx.sk, &fx.sender_pubkey, &dummy_state);
+    let dummy_sig = sign_state(&fx.env, &fx.sk, &fx.sender_pubkey, ch_id, &dummy_state);
     assert_eq!(
         fx.client.try_dispute(&ch_id, &dummy_state, &dummy_sig),
         Err(Ok(Error::ChannelNotOpen))
@@ -579,7 +581,7 @@ fn test_full_lifecycle_and_transition_invariants() {
         nonce: 1,
         balance: 1_000,
     };
-    let close_sig = sign_state(&fx.env, &fx.sk, &fx.sender_pubkey, &close_state);
+    let close_sig = sign_state(&fx.env, &fx.sk, &fx.sender_pubkey, ch_id, &close_state);
     assert_eq!(
         fx.client
             .try_close_channel(&ch_id, &close_state, &close_sig),
@@ -611,7 +613,7 @@ fn test_full_lifecycle_and_transition_invariants() {
         nonce: 2,
         balance: 1_500,
     };
-    let dispute_sig = sign_state(&fx.env, &fx.sk, &fx.sender_pubkey, &dispute_state);
+    let dispute_sig = sign_state(&fx.env, &fx.sk, &fx.sender_pubkey, ch_id, &dispute_state);
     assert_eq!(
         fx.client.try_dispute(&ch_id, &dispute_state, &dispute_sig),
         Ok(Ok(()))
@@ -694,7 +696,7 @@ fn test_valid_claim_transition_to_finalized() {
         nonce: 1,
         balance: 1_000,
     };
-    let sig = sign_state(&fx.env, &fx.sk, &fx.sender_pubkey, &state);
+    let sig = sign_state(&fx.env, &fx.sk, &fx.sender_pubkey, ch_id, &state);
     fx.client.close_channel(&ch_id, &state, &sig);
     assert_eq!(fx.client.get_channel(&ch_id).phase, ChannelPhase::Closed);
 

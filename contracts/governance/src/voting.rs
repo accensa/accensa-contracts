@@ -7,7 +7,7 @@
 use soroban_sdk::{Address, Env};
 
 use crate::math::isqrt;
-use crate::{DataKey, Error};
+use crate::DataKey;
 
 /// Calculate the quadratic voting weight for a member based on their
 /// deposited governance tokens.
@@ -29,38 +29,16 @@ pub fn quadratic_weight(env: &Env, member: &Address) -> u64 {
     isqrt(deposit.saturating_add(crate::vetoken::voting_power(env, member)))
 }
 
-/// Accumulate quadratic weight into the proposal tally.
+/// Accumulate quadratic voting weight into a proposal tally.
 ///
-/// Called when a member votes on a proposal. Adds `quadratic_weight`
-/// to either the `yes_weight` or `no_weight` of the proposal.
-// Not yet called by the contract.
-#[allow(dead_code)]
-pub fn accumulate_quadratic_weight(
-    env: &Env,
-    proposal_id: u64,
-    voter: &Address,
-    support: bool,
-) -> Result<(), Error> {
-    let weight = quadratic_weight(env, voter);
-    if weight == 0 {
-        return Err(Error::NotAMember);
-    }
-
-    let key = DataKey::Proposal(proposal_id);
-    let mut proposal: crate::Proposal = env
-        .storage()
-        .persistent()
-        .get(&key)
-        .ok_or(Error::ProposalNotFound)?;
-
+/// Called by every voting path so yes and no tallies always update the same
+/// way. Adds `weight` to either the proposal's `yes_weight` or `no_weight`.
+pub fn accumulate_quadratic_weight(proposal: &mut crate::Proposal, weight: u64, support: bool) {
     if support {
         proposal.yes_weight = proposal.yes_weight.saturating_add(weight);
     } else {
         proposal.no_weight = proposal.no_weight.saturating_add(weight);
     }
-
-    env.storage().persistent().set(&key, &proposal);
-    Ok(())
 }
 
 /// Register a member's deposit for quadratic voting.
