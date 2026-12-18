@@ -5,7 +5,7 @@ extern crate std;
 use super::*;
 use ed25519_dalek::{Signer, SigningKey};
 use soroban_sdk::{
-    testutils::{Address as _, Events as _, Ledger},
+    testutils::{storage::Persistent as _, Address as _, Events as _, Ledger},
     token::{StellarAssetClient, TokenClient},
     Address, BytesN, Env, Event,
 };
@@ -136,6 +136,33 @@ fn bounty_without_watchtower_pays_receiver_in_full() {
     assert_eq!(s.balance(&s.sender), 1_000_000 - 1_000 + 600);
 }
 
+/// Each channel's bounty is its own persistent entry, kept alive for the
+/// channel TTL, and none of them sits in the instance entry every call loads.
+#[test]
+fn bounties_live_outside_the_instance_one_entry_per_channel() {
+    let s = setup();
+    let first = s.open(1_000, 100);
+    let second = s.open(2_000, 100);
+    s.client.set_watchtower_bounty(&first, &500);
+    s.client.set_watchtower_bounty(&second, &1_500);
+
+    assert_eq!(s.client.get_watchtower_bounty(&first), 500);
+    assert_eq!(s.client.get_watchtower_bounty(&second), 1_500);
+    s.env.as_contract(&s.client.address, || {
+        for (id, bps) in [(first, 500), (second, 1_500)] {
+            let key = DataKey::Bounty(id);
+            assert!(!s.env.storage().instance().has(&key));
+            let stored: Option<crate::watchtower::WatchtowerBounty> =
+                s.env.storage().persistent().get(&key);
+            assert_eq!(stored.map(|b| b.reward_bps), Some(bps));
+            assert_eq!(
+                s.env.storage().persistent().get_ttl(&key),
+                crate::TTL_EXTEND
+            );
+        }
+    });
+}
+
 #[test]
 fn bounty_is_capped() {
     let s = setup();
@@ -169,7 +196,10 @@ fn bounty_set_and_reset_events_assert_exact_shape() {
     // Verify storage under Bounty key matches
     let stored_initial: Option<crate::watchtower::WatchtowerBounty> =
         s.env.as_contract(&contract, || {
-            s.env.storage().instance().get(&DataKey::Bounty(channel_id))
+            s.env
+                .storage()
+                .persistent()
+                .get(&DataKey::Bounty(channel_id))
         });
     assert_eq!(
         stored_initial,
@@ -193,7 +223,10 @@ fn bounty_set_and_reset_events_assert_exact_shape() {
 
     let stored_reset: Option<crate::watchtower::WatchtowerBounty> =
         s.env.as_contract(&contract, || {
-            s.env.storage().instance().get(&DataKey::Bounty(channel_id))
+            s.env
+                .storage()
+                .persistent()
+                .get(&DataKey::Bounty(channel_id))
         });
     assert_eq!(
         stored_reset,
@@ -217,7 +250,10 @@ fn watchtower_reward_event_matches_balance_and_pins_bounty_key_lifecycle() {
     // Before counter-evidence, watchtower is None in storage
     let stored_before: Option<crate::watchtower::WatchtowerBounty> =
         s.env.as_contract(&contract, || {
-            s.env.storage().instance().get(&DataKey::Bounty(channel_id))
+            s.env
+                .storage()
+                .persistent()
+                .get(&DataKey::Bounty(channel_id))
         });
     assert_eq!(
         stored_before,
@@ -246,7 +282,10 @@ fn watchtower_reward_event_matches_balance_and_pins_bounty_key_lifecycle() {
     // After counter-evidence accepted, watchtower field is recorded in storage
     let stored_after_counter: Option<crate::watchtower::WatchtowerBounty> =
         s.env.as_contract(&contract, || {
-            s.env.storage().instance().get(&DataKey::Bounty(channel_id))
+            s.env
+                .storage()
+                .persistent()
+                .get(&DataKey::Bounty(channel_id))
         });
     assert_eq!(
         stored_after_counter,
@@ -287,7 +326,10 @@ fn watchtower_reward_event_matches_balance_and_pins_bounty_key_lifecycle() {
     // Post-payment state under Bounty key: watchtower is cleared to None (one-shot), reward_bps preserved
     let stored_post_payment: Option<crate::watchtower::WatchtowerBounty> =
         s.env.as_contract(&contract, || {
-            s.env.storage().instance().get(&DataKey::Bounty(channel_id))
+            s.env
+                .storage()
+                .persistent()
+                .get(&DataKey::Bounty(channel_id))
         });
     assert_eq!(
         stored_post_payment,
