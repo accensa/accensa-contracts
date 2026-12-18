@@ -46,8 +46,10 @@ pub const DEFAULT_SIGNER_WEIGHT: u32 = 1;
 /// `DEFAULT_TTL_BUMP`, which this crate does not depend on.
 ///
 /// Both entries are extended to this on every write, as approvals are in
-/// [`crate::ttl`]. `__check_auth` reads the list on every call, so an
-/// archived list would leave the account unable to authorize anything.
+/// [`crate::ttl`]. An archived weight entry reads as
+/// [`DEFAULT_SIGNER_WEIGHT`] in `__check_auth`'s tally, silently changing
+/// that signer's voting power. An archived list reads as empty, so
+/// [`total_weight`] drops to 0 and every governance change is refused.
 pub(crate) const SIGNER_ENTRY_TTL_LEDGERS: u32 = 518_400;
 
 /// The registered signers, in registration order.

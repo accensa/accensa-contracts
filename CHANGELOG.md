@@ -13,7 +13,7 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 - **Breaking (oracle, #1195):** `initialize` now requires the admin's authorization. Deployments must sign as the admin, and should initialize in the same transaction as the deployment.
 
-- **Multisig account (#1193):** Extend the signer list and each signer weight entry by 518,400 ledgers (~30 days) whenever they are written. `__check_auth` reads the list on every call, and an archived list left the account unable to authorize.
+- **Multisig account (#1193):** Extend the signer list and each signer weight entry by 518,400 ledgers (~30 days) whenever they are written. An archived weight entry fell back to weight 1 in `__check_auth`'s tally, and an archived list made the total weight 0, refusing every governance change.
 
 - **Stream vault (#1192):** Use the shared `accensa_common` TTL defaults instead of local copies of the same values. Behaviour is unchanged.
 
