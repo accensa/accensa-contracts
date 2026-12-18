@@ -9,6 +9,16 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
+- **Multisig account:** Extend storage through the 14-day approval window on
+  initial and renewed approvals. Rotation now distinguishes zero thresholds,
+  duplicate additions, conflicting edits and zero addresses (errors 15–18).
+
+- **Breaking (state-channel):** Reissue delegation certificates using
+  `accensa:delegation:v2`, followed by the contract address XDR, master and
+  ephemeral keys, expiry and channel ID. V1 signatures no longer verify.
+- **Receipt anchor:** The interval API now configures a one-token bucket.
+  Zero disables it. Reapply previously stored intervals after upgrading.
+
 - **`insurance` (issue #1204): reject zero divisor in `mul_div`.**
   `mul_div(a, b, c)` now returns `Err(Error::ArithmeticOverflow)` when `c == 0` instead of silently returning `Ok(a)`. Added unit tests covering zero and non-zero divisors.
 

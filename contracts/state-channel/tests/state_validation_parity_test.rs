@@ -26,8 +26,13 @@ fn pubkey(env: &Env, sk: &SigningKey) -> BytesN<32> {
     BytesN::from_array(env, &sk.verifying_key().to_bytes())
 }
 
-fn sign_cert(env: &Env, master_sk: &SigningKey, cert: &DelegationCertificate) -> BytesN<64> {
-    let payload = cert.payload(env);
+fn sign_cert(
+    env: &Env,
+    contract: &Address,
+    master_sk: &SigningKey,
+    cert: &DelegationCertificate,
+) -> BytesN<64> {
+    let payload = cert.payload(env, contract);
     let mut arr = [0u8; 1000];
     let len = payload.len() as usize;
     payload.copy_into_slice(&mut arr[..len]);
@@ -103,7 +108,7 @@ fn setup() -> TestFixture {
         expires_at_ledger: 500,
         channel_id: channel_delegated,
     };
-    let cert_sig = sign_cert(&env, &master_sk, &cert);
+    let cert_sig = sign_cert(&env, &contract_id, &master_sk, &cert);
 
     TestFixture {
         env,

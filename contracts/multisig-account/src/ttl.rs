@@ -36,6 +36,10 @@ use crate::DataKey;
 /// (`14 * 24 * 60 * 60 = 1_209_600`).
 pub const APPROVAL_TTL_SECONDS: u64 = 14 * 24 * 60 * 60;
 
+// Assume five seconds per ledger and retain through the expiry boundary.
+// Freshness remains timestamp-based even if ledger close times vary.
+const APPROVAL_TTL_LEDGERS: u32 = APPROVAL_TTL_SECONDS.div_ceil(5) as u32 + 1;
+
 /// A recorded approval, stamped with the ledger timestamp it was cast at.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -64,12 +68,15 @@ fn approval_key(queue_id: u64, signer: &Address) -> DataKey {
 
 /// Register `signer`'s approval of `queue_id`, stamped with [`now`].
 pub(crate) fn record_approval(env: &Env, queue_id: u64, signer: &Address) {
-    env.storage().persistent().set(
-        &approval_key(queue_id, signer),
+    let key = approval_key(queue_id, signer);
+    let storage = env.storage().persistent();
+    storage.set(
+        &key,
         &ApprovalRecord {
             created_at: now(env),
         },
     );
+    storage.extend_ttl(&key, APPROVAL_TTL_LEDGERS, APPROVAL_TTL_LEDGERS);
 }
 
 /// The stored record for `signer`'s approval of `queue_id`, if any.
@@ -143,7 +150,7 @@ mod tests {
         queue_transaction,
     };
     use crate::{Error, MultisigAccount};
-    use soroban_sdk::testutils::{Address as _, Ledger as _};
+    use soroban_sdk::testutils::{storage::Persistent as _, Address as _, Ledger as _};
     use soroban_sdk::{vec, Address, BytesN, Env};
 
     /// 3 signers; the timelock `required_approvals` is set per test.
@@ -202,6 +209,11 @@ mod tests {
         env.as_contract(&id, || {
             let record = approval_record(&env, queue_id, &s1).unwrap();
             assert_eq!(record.created_at, 5_000);
+            let ttl = env
+                .storage()
+                .persistent()
+                .get_ttl(&approval_key(queue_id, &s1));
+            assert!(ttl >= 241_921, "approval TTL was {ttl} ledgers");
             assert!(has_fresh_approval(&env, queue_id, &s1));
             assert!(!is_stale(&env, record.created_at));
         });
@@ -294,6 +306,11 @@ mod tests {
 
             let record = approval_record(&env, queue_id, &s1).unwrap();
             assert_eq!(record.created_at, APPROVAL_TTL_SECONDS);
+            let ttl = env
+                .storage()
+                .persistent()
+                .get_ttl(&approval_key(queue_id, &s1));
+            assert!(ttl >= 241_921, "approval TTL was {ttl} ledgers");
             assert_eq!(
                 get_queued_transaction(&env, queue_id)
                     .unwrap()
