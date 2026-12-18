@@ -9,6 +9,8 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
+- **Multisig account (#1193):** Extend the signer list and each signer weight entry by 518,400 ledgers (~30 days) whenever they are written. `__check_auth` reads the list on every call, and an archived list left the account unable to authorize.
+
 - **Stream vault (#1192):** Use the shared `accensa_common` TTL defaults instead of local copies of the same values. Behaviour is unchanged.
 
 - **Multisig account:** Extend storage through the 14-day approval window on
