@@ -108,6 +108,8 @@ pub struct Escrow {
     pub min_amount: i128,
     /// Current lifecycle status.
     pub status: EscrowStatus,
+    /// Address that authorized creating this escrow.
+    pub creator: Address,
 }
 
 /// Emitted when a concealed escrow is created.
@@ -215,8 +217,14 @@ impl Privacy {
     /// - `InvalidCommitment`: the commitment is all-zero.
     /// - `AmountBelowMinimum`: `min_amount` is negative.
     /// - `NotInitialized`: the instance has no admin key.
-    pub fn create_escrow(env: Env, commitment: BytesN<32>, min_amount: i128) -> Result<u64, Error> {
+    pub fn create_escrow(
+        env: Env,
+        creator: Address,
+        commitment: BytesN<32>,
+        min_amount: i128,
+    ) -> Result<u64, Error> {
         admin(&env)?;
+        creator.require_auth();
         if commitment.to_array().iter().all(|&b| b == 0) {
             return Err(Error::InvalidCommitment);
         }
@@ -235,6 +243,7 @@ impl Privacy {
             commitment,
             min_amount,
             status: EscrowStatus::Pending,
+            creator,
         };
         save_escrow(&env, escrow_id, &escrow);
         extend_instance_ttl_default(&env);
@@ -291,8 +300,9 @@ impl Privacy {
         )?;
 
         if !ok {
-            escrow.status = EscrowStatus::Rejected;
-            save_escrow(&env, escrow_id, &escrow);
+            // Failed verification is non-destructive: keep the escrow Pending so an
+            // invalid third-party proof cannot permanently brick it before an honest
+            // proof is submitted.
             EscrowRejectedEvent { escrow_id }.publish(&env);
             extend_instance_ttl_default(&env);
             return Ok(false);

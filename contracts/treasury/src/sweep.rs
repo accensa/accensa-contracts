@@ -125,19 +125,19 @@ pub fn sweep_revenue(env: &Env) -> Result<i128, Error> {
     }
 
     // Deploy excess into whitelisted yield protocols via the existing strategy engine
-    strategies::with_lock(env, || strategies::rebalance(env))?;
+    let swept_amount = strategies::with_lock(env, || strategies::rebalance(env))?;
 
     config.last_sweep = now;
     env.storage().instance().set(&SweepDataKey::Config, &config);
 
     RevenueSweptEvent {
         timestamp: now,
-        swept_amount: excess,
+        swept_amount,
         new_last_sweep: now,
     }
     .publish(env);
 
-    Ok(excess)
+    Ok(swept_amount)
 }
 
 #[cfg(test)]
@@ -215,7 +215,7 @@ mod tests {
             h.env.ledger().set_timestamp(sweep_time);
 
             let swept = sweep_revenue(&h.env).unwrap();
-            assert_eq!(swept, 40_000);
+            assert_eq!(swept, 0);
 
             let config = get_sweep_config(&h.env).unwrap();
             assert_eq!(config.last_sweep, sweep_time);
@@ -223,6 +223,61 @@ mod tests {
             // Calling immediately again fails because interval has not elapsed
             let err = sweep_revenue(&h.env);
             assert_eq!(err, Err(Error::NothingToDeploy));
+        });
+    }
+
+    #[soroban_sdk::contract]
+    struct MockSweepStrategy;
+
+    #[soroban_sdk::contractimpl]
+    impl MockSweepStrategy {
+        pub fn deposit(_env: Env, _amount: i128) {}
+
+        pub fn withdraw(_env: Env, amount: i128) -> i128 {
+            amount
+        }
+    }
+
+    #[test]
+    fn test_sweep_revenue_reports_actual_deployed_principal() {
+        use soroban_sdk::{testutils::Events as _, Event};
+
+        let h = setup();
+        let strategy = h.env.register(MockSweepStrategy, ());
+        StellarAssetClient::new(&h.env, &h.token).mint(&h.contract_id, &60_000);
+
+        let treasury_client = crate::TreasuryClient::new(&h.env, &h.contract_id);
+        treasury_client.whitelist_strategy(&strategy);
+        let mut weights = soroban_sdk::Vec::new(&h.env);
+        weights.push_back(crate::AllocationConfig {
+            strategy: strategy.clone(),
+            weight_bps: 10_000u32,
+        });
+        treasury_client.set_allocations(&weights);
+        // Reserve 20% liquid, so 80% of 60_000 = 48_000 is deployed by rebalance.
+        treasury_client.set_reserve_bps(&2_000u32);
+
+        h.env.as_contract(&h.contract_id, || {
+            set_sweep_config(&h.env, 20_000, DEFAULT_SWEEP_INTERVAL_SECS).unwrap();
+            let sweep_time = h.env.ledger().timestamp() + DEFAULT_SWEEP_INTERVAL_SECS;
+            h.env.ledger().set_timestamp(sweep_time);
+
+            let deployed_before = strategies::deployed_total(&h.env);
+            let swept = sweep_revenue(&h.env).unwrap();
+            let deployed_after = strategies::deployed_total(&h.env);
+            let delta = deployed_after - deployed_before;
+
+            assert_eq!(swept, 48_000);
+            assert_eq!(swept, delta);
+
+            let events = h.env.events().all().filter_by_contract(&h.contract_id);
+            let expected = RevenueSweptEvent {
+                timestamp: sweep_time,
+                swept_amount: delta,
+                new_last_sweep: sweep_time,
+            }
+            .to_xdr(&h.env, &h.contract_id);
+            assert!(events.events().iter().any(|e| *e == expected));
         });
     }
 }

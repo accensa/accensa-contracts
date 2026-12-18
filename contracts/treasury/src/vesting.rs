@@ -56,9 +56,13 @@ pub struct VestingSchedule {
 
 impl VestingSchedule {
     /// Whether the schedule's parameters form a valid allocation: a positive
-    /// total, a non-zero release window, and a cliff that fits inside it.
+    /// total, a non-zero release window, a cliff that fits inside it, and an
+    /// end timestamp (`start + duration`) that fits in `u64`.
     pub fn is_valid(&self) -> bool {
-        self.total > 0 && self.duration > 0 && self.cliff <= self.duration
+        self.total > 0
+            && self.duration > 0
+            && self.cliff <= self.duration
+            && self.start.checked_add(self.duration).is_some()
     }
 
     /// The cumulative amount unlocked at `now`, ignoring what has already been
@@ -207,6 +211,31 @@ mod tests {
         assert_eq!(
             overflow_duration.vested(u64::MAX - 2),
             Err(Error::MathOverflow)
+        );
+    }
+
+    #[test]
+    fn is_valid_rejects_overflowing_end_and_add_schedule_refuses_it() {
+        let exact_fit = schedule(1_000, 0, u64::MAX - 10, 5, 10);
+        assert!(exact_fit.is_valid());
+
+        let overflow_end = schedule(1_000, 0, u64::MAX - 5, 2, 10);
+        assert!(!overflow_end.is_valid());
+
+        let env = Env::default();
+        env.mock_all_auths();
+        let admin = Address::generate(&env);
+        let token_admin = Address::generate(&env);
+        let token = env
+            .register_stellar_asset_contract_v2(token_admin)
+            .address();
+        let beneficiary = Address::generate(&env);
+        let contract_id = env.register(crate::Treasury, (admin, token));
+        let client = crate::TreasuryClient::new(&env, &contract_id);
+
+        assert_eq!(
+            client.try_add_schedule(&beneficiary, &1_000, &(u64::MAX - 5), &2, &10),
+            Err(Ok(Error::InvalidSchedule))
         );
     }
 }
