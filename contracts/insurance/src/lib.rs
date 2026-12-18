@@ -261,7 +261,7 @@ fn settle_user(env: &Env, user: &Address) -> Result<UserInfo, Error> {
 
 fn mul_div(a: i128, b: i128, c: i128) -> Result<i128, Error> {
     if c == 0 {
-        return Ok(a);
+        return Err(Error::ArithmeticOverflow);
     }
     a.checked_mul(b)
         .ok_or(Error::ArithmeticOverflow)
@@ -551,5 +551,21 @@ impl InsurancePool {
     /// Read-only: the SEP-41 token the pool moves.
     pub fn get_token(env: Env) -> Result<Address, Error> {
         Ok(token_client(&env)?.address)
+    }
+}
+
+#[cfg(test)]
+mod mul_div_tests {
+    use super::*;
+
+    #[test]
+    fn mul_div_rejects_zero_divisor() {
+        assert_eq!(mul_div(100, 200, 0), Err(Error::ArithmeticOverflow));
+        assert_eq!(mul_div(0, 0, 0), Err(Error::ArithmeticOverflow));
+    }
+
+    #[test]
+    fn mul_div_computes_non_zero_divisor() {
+        assert_eq!(mul_div(100, 250, 50), Ok(500));
     }
 }
