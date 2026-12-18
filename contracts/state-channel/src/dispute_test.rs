@@ -62,12 +62,13 @@ impl Setup {
     }
 
     /// Sender-signed state, as `close_test::Setup::sign_update` builds it.
-    fn sign(&self, state: &StateUpdate) -> BytesN<64> {
+    fn sign(&self, channel_id: u64, state: &StateUpdate) -> BytesN<64> {
         let pk = BytesN::from_array(&self.env, &self.sender_sk.verifying_key().to_bytes());
-        let mut msg = [0u8; 56];
+        let mut msg = [0u8; 64];
         msg[..32].copy_from_slice(&pk.to_array());
-        msg[32..40].copy_from_slice(&state.nonce.to_be_bytes());
-        msg[40..56].copy_from_slice(&state.balance.to_be_bytes());
+        msg[32..40].copy_from_slice(&channel_id.to_be_bytes());
+        msg[40..48].copy_from_slice(&state.nonce.to_be_bytes());
+        msg[48..64].copy_from_slice(&state.balance.to_be_bytes());
         BytesN::from_array(&self.env, &self.sender_sk.sign(&msg).to_bytes())
     }
 
@@ -108,13 +109,13 @@ fn dispute_counter_evidence_and_finalize_publish_exact_event_shapes() {
     // The sender closes with an early, low state.
     let close_state = s.state(1, 100);
     s.client
-        .close_channel(&id, &close_state, &s.sign(&close_state));
+        .close_channel(&id, &close_state, &s.sign(id, &close_state));
 
     // The receiver disputes with a newer state: DisputeEvent carries that
     // state and the ledger the window was armed from.
     let disputed_at = s.env.ledger().sequence();
     let disputed = s.state(2, 300);
-    s.client.dispute(&id, &disputed, &s.sign(&disputed));
+    s.client.dispute(&id, &disputed, &s.sign(id, &disputed));
     s.assert_last_events(std::vec![DisputeEvent {
         channel_id: id,
         nonce: 2,
@@ -126,7 +127,7 @@ fn dispute_counter_evidence_and_finalize_publish_exact_event_shapes() {
     // Counter-evidence: StateUpdatedEvent carries the counter-proof state.
     let counter_proof = s.state(3, 600);
     s.client
-        .submit_counter_evidence(&id, &counter_proof, &s.sign(&counter_proof));
+        .submit_counter_evidence(&id, &counter_proof, &s.sign(id, &counter_proof));
     s.assert_last_events(std::vec![StateUpdatedEvent {
         channel_id: id,
         nonce: 3,
@@ -158,7 +159,7 @@ fn claim_publishes_the_exact_claim_event_shape() {
     let id = s.open();
     let close_state = s.state(1, 400);
     s.client
-        .close_channel(&id, &close_state, &s.sign(&close_state));
+        .close_channel(&id, &close_state, &s.sign(id, &close_state));
 
     let ch = s.client.get_channel(&id);
     s.advance_to(ch.closed_at + ch.challenge_period + 1);
@@ -181,18 +182,18 @@ fn late_counter_proof_extends_the_window_and_gates_the_finalized_event() {
     let id = s.open();
     let close_state = s.state(1, 100);
     s.client
-        .close_channel(&id, &close_state, &s.sign(&close_state));
+        .close_channel(&id, &close_state, &s.sign(id, &close_state));
 
     let disputed_at = s.env.ledger().sequence();
     let disputed = s.state(2, 200);
-    s.client.dispute(&id, &disputed, &s.sign(&disputed));
+    s.client.dispute(&id, &disputed, &s.sign(id, &disputed));
     let original_deadline = disputed_at + CHALLENGE;
 
     // Land inside the final stretch of the window (40 ledgers to go).
     s.advance_to(original_deadline - 40);
     let counter_proof = s.state(3, 300);
     s.client
-        .submit_counter_evidence(&id, &counter_proof, &s.sign(&counter_proof));
+        .submit_counter_evidence(&id, &counter_proof, &s.sign(id, &counter_proof));
     s.assert_last_events(std::vec![StateUpdatedEvent {
         channel_id: id,
         nonce: 3,
@@ -247,11 +248,11 @@ fn finalize_dispute_before_the_window_elapses_publishes_no_dispute_finalized_eve
     let id = s.open();
     let close_state = s.state(1, 100);
     s.client
-        .close_channel(&id, &close_state, &s.sign(&close_state));
+        .close_channel(&id, &close_state, &s.sign(id, &close_state));
 
     let disputed_at = s.env.ledger().sequence();
     let disputed = s.state(2, 300);
-    s.client.dispute(&id, &disputed, &s.sign(&disputed));
+    s.client.dispute(&id, &disputed, &s.sign(id, &disputed));
     s.assert_last_events(std::vec![DisputeEvent {
         channel_id: id,
         nonce: 2,

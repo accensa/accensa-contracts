@@ -51,12 +51,14 @@ fn sign_state(
     env: &Env,
     sk: &SigningKey,
     sender_pubkey: &BytesN<32>,
+    channel_id: u64,
     state: &StateUpdate,
 ) -> BytesN<64> {
-    let mut msg = [0u8; 56];
+    let mut msg = [0u8; 64];
     msg[..32].copy_from_slice(&sender_pubkey.to_array());
-    msg[32..40].copy_from_slice(&state.nonce.to_be_bytes());
-    msg[40..56].copy_from_slice(&state.balance.to_be_bytes());
+    msg[32..40].copy_from_slice(&channel_id.to_be_bytes());
+    msg[40..48].copy_from_slice(&state.nonce.to_be_bytes());
+    msg[48..64].copy_from_slice(&state.balance.to_be_bytes());
     BytesN::from_array(env, &sk.sign(&msg).to_bytes())
 }
 
@@ -238,7 +240,7 @@ fn close_with_preimage_rejects_a_wrong_preimage_atomically() {
         nonce: 1,
         balance: 400,
     };
-    let sig = sign_state(&env, &sk, &sender_pubkey, &state);
+    let sig = sign_state(&env, &sk, &sender_pubkey, channel_id, &state);
 
     // Valid signature, wrong secret: the reveal fails and nothing about the
     // close is recorded — the invoice is not lost, the channel stays open.
@@ -272,7 +274,7 @@ fn close_with_preimage_settles_the_invoice_without_waiting() {
         nonce: 1,
         balance: 400,
     };
-    let sig = sign_state(&env, &sk, &sender_pubkey, &state);
+    let sig = sign_state(&env, &sk, &sender_pubkey, channel_id, &state);
 
     client.close_channel_with_preimage(
         &channel_id,
@@ -324,7 +326,7 @@ fn close_with_preimage_rejects_revealing_twice() {
         nonce: 1,
         balance: 100,
     };
-    let sig = sign_state(&env, &sk, &sender_pubkey, &state);
+    let sig = sign_state(&env, &sk, &sender_pubkey, channel_id, &state);
     // ...so the close-time reveal cannot credit it a second time.
     assert_eq!(
         client.try_close_channel_with_preimage(

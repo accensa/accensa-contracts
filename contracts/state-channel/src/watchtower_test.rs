@@ -48,11 +48,12 @@ fn setup() -> Setup {
 }
 
 impl Setup {
-    fn sign(&self, nonce: u64, balance: i128) -> BytesN<64> {
-        let mut msg = [0u8; 56];
+    fn sign(&self, channel_id: u64, nonce: u64, balance: i128) -> BytesN<64> {
+        let mut msg = [0u8; 64];
         msg[..32].copy_from_slice(&self.pk.to_array());
-        msg[32..40].copy_from_slice(&nonce.to_be_bytes());
-        msg[40..56].copy_from_slice(&balance.to_be_bytes());
+        msg[32..40].copy_from_slice(&channel_id.to_be_bytes());
+        msg[40..48].copy_from_slice(&nonce.to_be_bytes());
+        msg[48..64].copy_from_slice(&balance.to_be_bytes());
         BytesN::from_array(&self.env, &self.sk.sign(&msg).to_bytes())
     }
 
@@ -83,15 +84,21 @@ fn watchtower_is_paid_from_recovered_balance() {
 
     // Sender closes with a stale (low) balance.
     let s1 = s.state(1, 100);
-    s.client.close_channel(&channel_id, &s1, &s.sign(1, 100));
+    s.client
+        .close_channel(&channel_id, &s1, &s.sign(channel_id, 1, 100));
     // Receiver disputes with a newer balance.
     let s2 = s.state(2, 300);
-    s.client.dispute(&channel_id, &s2, &s.sign(2, 300));
+    s.client
+        .dispute(&channel_id, &s2, &s.sign(channel_id, 2, 300));
 
     // Watchtower submits the newest state on the receiver's behalf.
     let s3 = s.state(3, 500);
-    s.client
-        .watchtower_counter_evidence(&channel_id, &s3, &s.sign(3, 500), &watchtower);
+    s.client.watchtower_counter_evidence(
+        &channel_id,
+        &s3,
+        &s.sign(channel_id, 3, 500),
+        &watchtower,
+    );
 
     // Finalize once the dispute window elapses.
     s.env.ledger().set_sequence_number(101);
@@ -116,9 +123,11 @@ fn bounty_without_watchtower_pays_receiver_in_full() {
     s.client.set_watchtower_bounty(&channel_id, &1_000);
 
     let s1 = s.state(1, 100);
-    s.client.close_channel(&channel_id, &s1, &s.sign(1, 100));
+    s.client
+        .close_channel(&channel_id, &s1, &s.sign(channel_id, 1, 100));
     let s2 = s.state(2, 400);
-    s.client.dispute(&channel_id, &s2, &s.sign(2, 400));
+    s.client
+        .dispute(&channel_id, &s2, &s.sign(channel_id, 2, 400));
 
     s.env.ledger().set_sequence_number(101);
     s.client.finalize_dispute(&channel_id);
@@ -220,13 +229,19 @@ fn watchtower_reward_event_matches_balance_and_pins_bounty_key_lifecycle() {
 
     // Channel transitions: close, dispute, then watchtower counter-evidence
     let s1 = s.state(1, 100);
-    s.client.close_channel(&channel_id, &s1, &s.sign(1, 100));
+    s.client
+        .close_channel(&channel_id, &s1, &s.sign(channel_id, 1, 100));
     let s2 = s.state(2, 300);
-    s.client.dispute(&channel_id, &s2, &s.sign(2, 300));
+    s.client
+        .dispute(&channel_id, &s2, &s.sign(channel_id, 2, 300));
 
     let s3 = s.state(3, 500);
-    s.client
-        .watchtower_counter_evidence(&channel_id, &s3, &s.sign(3, 500), &watchtower);
+    s.client.watchtower_counter_evidence(
+        &channel_id,
+        &s3,
+        &s.sign(channel_id, 3, 500),
+        &watchtower,
+    );
 
     // After counter-evidence accepted, watchtower field is recorded in storage
     let stored_after_counter: Option<crate::watchtower::WatchtowerBounty> =

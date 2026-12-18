@@ -1054,3 +1054,39 @@ fn stacc_burn_rate_above_1e6_regression() {
     assert_eq!(user_data.locked_underlying, 0);
     assert_eq!(user_data.stacc_balance, 0);
 }
+
+/// Issue #1066: `Governance::vote` routes yes and no weight accumulation
+/// through the shared `accumulate_quadratic_weight` helper, so both tallies
+/// update identically and dissent tracking still follows a no vote.
+#[test]
+fn vote_tallies_yes_and_no_weights_through_shared_helper() {
+    let h = setup();
+    let (target, function, args) = set_value_call(&h.env, &h.target, 1);
+    let id = h.gov.propose(&h.m1, &target, &function, &args);
+
+    // m3 has quadratic weight 2, m1 has weight 1 (deposits 4 and 1).
+    h.gov.vote(&h.m3, &id, &true);
+    let after_yes = h.gov.get_proposal(&id);
+    assert_eq!(after_yes.yes_weight, 2);
+    assert_eq!(after_yes.no_weight, 0);
+    assert!(!h.gov.has_dissented(&id, &h.m3));
+
+    h.gov.vote(&h.m1, &id, &false);
+    let after_no = h.gov.get_proposal(&id);
+    assert_eq!(after_no.yes_weight, 2);
+    assert_eq!(after_no.no_weight, 1);
+    assert!(h.gov.has_dissented(&id, &h.m1));
+    assert!(!h.gov.has_dissented(&id, &h.m3));
+
+    // A fresh proposal shows the no-only path leaves yes untouched.
+    let (target2, function2, args2) = set_value_call(&h.env, &h.target, 2);
+    let id2 = h.gov.propose(&h.m2, &target2, &function2, &args2);
+    h.gov.vote(&h.m1, &id2, &true);
+    let p2 = h.gov.get_proposal(&id2);
+    assert_eq!(p2.yes_weight, 1);
+    assert_eq!(p2.no_weight, 0);
+    h.gov.vote(&h.m2, &id2, &false);
+    let p2 = h.gov.get_proposal(&id2);
+    assert_eq!(p2.yes_weight, 1);
+    assert_eq!(p2.no_weight, 1);
+}

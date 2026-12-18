@@ -55,6 +55,14 @@ impl MockStrategy {
             .get(&Store::Deployed)
             .unwrap_or(0)
     }
+
+    pub fn total_balance(env: Env) -> i128 {
+        Self::deployed_total(env)
+    }
+
+    pub fn accrued_yield(_env: Env) -> i128 {
+        0
+    }
 }
 
 // ── Setup ──────────────────────────────────────────────────────────────────

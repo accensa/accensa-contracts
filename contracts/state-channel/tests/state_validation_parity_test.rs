@@ -39,13 +39,15 @@ fn sign_state_direct(
     env: &Env,
     master_sk: &SigningKey,
     sender_pubkey: &BytesN<32>,
+    channel_id: u64,
     nonce: u64,
     balance: i128,
 ) -> BytesN<64> {
-    let mut msg = [0u8; 56];
+    let mut msg = [0u8; 64];
     msg[..32].copy_from_slice(&sender_pubkey.to_array());
-    msg[32..40].copy_from_slice(&nonce.to_be_bytes());
-    msg[40..56].copy_from_slice(&balance.to_be_bytes());
+    msg[32..40].copy_from_slice(&channel_id.to_be_bytes());
+    msg[40..48].copy_from_slice(&nonce.to_be_bytes());
+    msg[48..64].copy_from_slice(&balance.to_be_bytes());
     let sig = master_sk.sign(&msg);
     BytesN::from_array(env, &sig.to_bytes())
 }
@@ -54,13 +56,15 @@ fn sign_state_delegated(
     env: &Env,
     ephemeral_sk: &SigningKey,
     sender_pubkey: &BytesN<32>,
+    channel_id: u64,
     nonce: u64,
     balance: i128,
 ) -> BytesN<64> {
-    let mut msg = [0u8; 56];
+    let mut msg = [0u8; 64];
     msg[..32].copy_from_slice(&sender_pubkey.to_array());
-    msg[32..40].copy_from_slice(&nonce.to_be_bytes());
-    msg[40..56].copy_from_slice(&balance.to_be_bytes());
+    msg[32..40].copy_from_slice(&channel_id.to_be_bytes());
+    msg[40..48].copy_from_slice(&nonce.to_be_bytes());
+    msg[48..64].copy_from_slice(&balance.to_be_bytes());
     let sig = ephemeral_sk.sign(&msg);
     BytesN::from_array(env, &sig.to_bytes())
 }
@@ -127,6 +131,7 @@ fn parity_valid_state_update_succeeds_identically() {
         &fx.env,
         &fx.master_sk,
         &sender_pub,
+        fx.channel_direct,
         state.nonce,
         state.balance,
     );
@@ -134,6 +139,7 @@ fn parity_valid_state_update_succeeds_identically() {
         &fx.env,
         &fx.ephemeral_sk,
         &sender_pub,
+        fx.channel_delegated,
         state.nonce,
         state.balance,
     );
@@ -176,6 +182,7 @@ fn parity_exceeds_payment_when_balance_exceeds_amount() {
         &fx.env,
         &fx.master_sk,
         &sender_pub,
+        fx.channel_direct,
         state.nonce,
         state.balance,
     );
@@ -183,6 +190,7 @@ fn parity_exceeds_payment_when_balance_exceeds_amount() {
         &fx.env,
         &fx.ephemeral_sk,
         &sender_pub,
+        fx.channel_delegated,
         state.nonce,
         state.balance,
     );
@@ -216,6 +224,7 @@ fn parity_exceeds_payment_when_balance_negative() {
         &fx.env,
         &fx.master_sk,
         &sender_pub,
+        fx.channel_direct,
         state.nonce,
         state.balance,
     );
@@ -223,6 +232,7 @@ fn parity_exceeds_payment_when_balance_negative() {
         &fx.env,
         &fx.ephemeral_sk,
         &sender_pub,
+        fx.channel_delegated,
         state.nonce,
         state.balance,
     );
@@ -256,6 +266,7 @@ fn parity_stale_state_when_balance_regresses() {
         &fx.env,
         &fx.master_sk,
         &sender_pub,
+        fx.channel_direct,
         state1.nonce,
         state1.balance,
     );
@@ -263,6 +274,7 @@ fn parity_stale_state_when_balance_regresses() {
         &fx.env,
         &fx.ephemeral_sk,
         &sender_pub,
+        fx.channel_delegated,
         state1.nonce,
         state1.balance,
     );
@@ -285,6 +297,7 @@ fn parity_stale_state_when_balance_regresses() {
         &fx.env,
         &fx.master_sk,
         &sender_pub,
+        fx.channel_direct,
         state2.nonce,
         state2.balance,
     );
@@ -292,6 +305,7 @@ fn parity_stale_state_when_balance_regresses() {
         &fx.env,
         &fx.ephemeral_sk,
         &sender_pub,
+        fx.channel_delegated,
         state2.nonce,
         state2.balance,
     );
@@ -324,6 +338,7 @@ fn parity_nonce_replay_rejected() {
         &fx.env,
         &fx.master_sk,
         &sender_pub,
+        fx.channel_direct,
         state.nonce,
         state.balance,
     );
@@ -331,6 +346,7 @@ fn parity_nonce_replay_rejected() {
         &fx.env,
         &fx.ephemeral_sk,
         &sender_pub,
+        fx.channel_delegated,
         state.nonce,
         state.balance,
     );
@@ -375,6 +391,7 @@ fn parity_channel_not_open_rejected() {
         &fx.env,
         &fx.master_sk,
         &sender_pub,
+        fx.channel_direct,
         final_state.nonce,
         final_state.balance,
     );
@@ -384,6 +401,7 @@ fn parity_channel_not_open_rejected() {
         &fx.env,
         &fx.master_sk,
         &sender_pub,
+        fx.channel_delegated,
         final_state.nonce,
         final_state.balance,
     );
@@ -408,6 +426,7 @@ fn parity_channel_not_open_rejected() {
         &fx.env,
         &fx.master_sk,
         &sender_pub,
+        fx.channel_direct,
         new_state.nonce,
         new_state.balance,
     );
@@ -415,6 +434,7 @@ fn parity_channel_not_open_rejected() {
         &fx.env,
         &fx.ephemeral_sk,
         &sender_pub,
+        fx.channel_delegated,
         new_state.nonce,
         new_state.balance,
     );

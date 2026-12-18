@@ -88,6 +88,14 @@ impl MockStrategy {
             .get(&Store::TotalDeposited)
             .unwrap_or(0)
     }
+
+    pub fn total_balance(env: Env) -> i128 {
+        Self::principal_held(env)
+    }
+
+    pub fn accrued_yield(_env: Env) -> i128 {
+        0
+    }
 }
 
 // ── Setup ──────────────────────────────────────────────────────────────────

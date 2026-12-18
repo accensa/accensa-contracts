@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+extern crate std;
+
 use super::*;
 use ed25519_dalek::{Signer, SigningKey, SECRET_KEY_LENGTH};
 use soroban_sdk::{
@@ -53,16 +55,14 @@ fn sign_state(
     env: &Env,
     sk: &SigningKey,
     sender_pubkey: &BytesN<32>,
+    channel_id: &u64,
     state: &StateUpdate,
 ) -> BytesN<64> {
-    let mut payload = Bytes::new(env);
-    payload.extend_from_slice(&sender_pubkey.to_array());
-    payload.extend_from_slice(&state.nonce.to_be_bytes());
-    payload.extend_from_slice(&state.balance.to_be_bytes());
-    let mut msg = [0u8; 56];
+    let mut msg = [0u8; 64];
     msg[..32].copy_from_slice(&sender_pubkey.to_array());
-    msg[32..40].copy_from_slice(&state.nonce.to_be_bytes());
-    msg[40..56].copy_from_slice(&state.balance.to_be_bytes());
+    msg[32..40].copy_from_slice(&channel_id.to_be_bytes());
+    msg[40..48].copy_from_slice(&state.nonce.to_be_bytes());
+    msg[48..64].copy_from_slice(&state.balance.to_be_bytes());
     let sig = sk.sign(&msg);
     BytesN::from_array(env, &sig.to_bytes())
 }
@@ -121,6 +121,7 @@ fn test_open_channel() {
     assert_eq!(ch.balance, 0);
     assert_eq!(ch.phase, ChannelPhase::Open);
     assert_eq!(ch.sender_pubkey, pk);
+    assert_eq!(ch.nonce_window.channel_id, channel_id);
 }
 
 #[test]
@@ -189,7 +190,7 @@ fn test_update_state() {
         nonce: 1,
         balance: 100,
     };
-    let sig = sign_state(&env, &sk, &pk, &state);
+    let sig = sign_state(&env, &sk, &pk, &channel_id, &state);
     client.update_state(&channel_id, &state, &sig);
 
     let ch = client.get_channel(&channel_id);
@@ -211,14 +212,14 @@ fn test_update_state_stale_nonce_fails() {
         nonce: 1,
         balance: 100,
     };
-    let sig1 = sign_state(&env, &sk, &pk, &state1);
+    let sig1 = sign_state(&env, &sk, &pk, &channel_id, &state1);
     client.update_state(&channel_id, &state1, &sig1);
 
     let state2 = StateUpdate {
         nonce: 1,
         balance: 200,
     };
-    let sig2 = sign_state(&env, &sk, &pk, &state2);
+    let sig2 = sign_state(&env, &sk, &pk, &channel_id, &state2);
     assert_eq!(
         client.try_update_state(&channel_id, &state2, &sig2),
         Err(Ok(Error::StaleState))
@@ -239,7 +240,7 @@ fn test_update_state_exceeds_amount_fails() {
         nonce: 1,
         balance: 1001,
     };
-    let sig = sign_state(&env, &sk, &pk, &state);
+    let sig = sign_state(&env, &sk, &pk, &channel_id, &state);
     assert_eq!(
         client.try_update_state(&channel_id, &state, &sig),
         Err(Ok(Error::ExceedsPayment))
@@ -260,14 +261,14 @@ fn test_update_state_on_closed_channel_fails() {
         nonce: 1,
         balance: 500,
     };
-    let close_sig = sign_state(&env, &sk, &pk, &close_state);
+    let close_sig = sign_state(&env, &sk, &pk, &channel_id, &close_state);
     client.close_channel(&channel_id, &close_state, &close_sig);
 
     let state = StateUpdate {
         nonce: 2,
         balance: 600,
     };
-    let sig = sign_state(&env, &sk, &pk, &state);
+    let sig = sign_state(&env, &sk, &pk, &channel_id, &state);
     assert_eq!(
         client.try_update_state(&channel_id, &state, &sig),
         Err(Ok(Error::ChannelNotOpen))
@@ -290,7 +291,7 @@ fn test_close_channel() {
         nonce: 3,
         balance: 750,
     };
-    let sig = sign_state(&env, &sk, &pk, &state);
+    let sig = sign_state(&env, &sk, &pk, &channel_id, &state);
     client.close_channel(&channel_id, &state, &sig);
 
     let ch = client.get_channel(&channel_id);
@@ -314,14 +315,14 @@ fn test_close_already_closed_channel_fails() {
         nonce: 1,
         balance: 500,
     };
-    let sig = sign_state(&env, &sk, &pk, &state);
+    let sig = sign_state(&env, &sk, &pk, &channel_id, &state);
     client.close_channel(&channel_id, &state, &sig);
 
     let state2 = StateUpdate {
         nonce: 2,
         balance: 600,
     };
-    let sig2 = sign_state(&env, &sk, &pk, &state2);
+    let sig2 = sign_state(&env, &sk, &pk, &channel_id, &state2);
     assert_eq!(
         client.try_close_channel(&channel_id, &state2, &sig2),
         Err(Ok(Error::ChannelNotOpen))
@@ -353,14 +354,14 @@ fn test_dispute() {
         nonce: 1,
         balance: 100,
     };
-    let sig1 = sign_state(&env, &sk, &pk, &state1);
+    let sig1 = sign_state(&env, &sk, &pk, &channel_id, &state1);
     client.close_channel(&channel_id, &state1, &sig1);
 
     let state2 = StateUpdate {
         nonce: 2,
         balance: 500,
     };
-    let sig2 = sign_state(&env, &sk, &pk, &state2);
+    let sig2 = sign_state(&env, &sk, &pk, &channel_id, &state2);
     client.dispute(&channel_id, &state2, &sig2);
 
     let ch = client.get_channel(&channel_id);
@@ -385,14 +386,14 @@ fn test_dispute_stale_nonce_fails() {
         nonce: 5,
         balance: 500,
     };
-    let sig5 = sign_state(&env, &sk, &pk, &state5);
+    let sig5 = sign_state(&env, &sk, &pk, &channel_id, &state5);
     client.close_channel(&channel_id, &state5, &sig5);
 
     let state3 = StateUpdate {
         nonce: 3,
         balance: 300,
     };
-    let sig3 = sign_state(&env, &sk, &pk, &state3);
+    let sig3 = sign_state(&env, &sk, &pk, &channel_id, &state3);
     assert_eq!(
         client.try_dispute(&channel_id, &state3, &sig3),
         Err(Ok(Error::StaleState))
@@ -413,7 +414,7 @@ fn test_dispute_on_open_channel_fails() {
         nonce: 1,
         balance: 100,
     };
-    let sig = sign_state(&env, &sk, &pk, &state);
+    let sig = sign_state(&env, &sk, &pk, &channel_id, &state);
     assert_eq!(
         client.try_dispute(&channel_id, &state, &sig),
         Err(Ok(Error::ChannelNotOpen))
@@ -445,7 +446,7 @@ fn test_claim_after_dispute_window() {
         nonce: 1,
         balance: 500,
     };
-    let sig = sign_state(&env, &sk, &pk, &state);
+    let sig = sign_state(&env, &sk, &pk, &channel_id, &state);
     client.close_channel(&channel_id, &state, &sig);
 
     let ch = client.get_channel(&channel_id);
@@ -471,7 +472,7 @@ fn test_claim_during_dispute_window_fails() {
         nonce: 1,
         balance: 500,
     };
-    let sig = sign_state(&env, &sk, &pk, &state);
+    let sig = sign_state(&env, &sk, &pk, &channel_id, &state);
     client.close_channel(&channel_id, &state, &sig);
 
     assert_eq!(
@@ -510,7 +511,7 @@ fn test_claim_zero_balance() {
         nonce: 1,
         balance: 0,
     };
-    let sig = sign_state(&env, &sk, &pk, &state);
+    let sig = sign_state(&env, &sk, &pk, &channel_id, &state);
     client.close_channel(&channel_id, &state, &sig);
 
     let ch = client.get_channel(&channel_id);
@@ -574,7 +575,7 @@ fn test_reclaim_closed_channel_fails() {
         nonce: 1,
         balance: 500,
     };
-    let sig = sign_state(&env, &sk, &pk, &state);
+    let sig = sign_state(&env, &sk, &pk, &channel_id, &state);
     client.close_channel(&channel_id, &state, &sig);
 
     assert_eq!(
@@ -600,7 +601,7 @@ fn test_full_lifecycle_cooperative() {
             nonce,
             balance: nonce as i128 * 100,
         };
-        let sig = sign_state(&env, &sk, &pk, &state);
+        let sig = sign_state(&env, &sk, &pk, &channel_id, &state);
         client.update_state(&channel_id, &state, &sig);
     }
 
@@ -608,7 +609,7 @@ fn test_full_lifecycle_cooperative() {
         nonce: 6,
         balance: 600,
     };
-    let sig = sign_state(&env, &sk, &pk, &final_state);
+    let sig = sign_state(&env, &sk, &pk, &channel_id, &final_state);
     client.close_channel(&channel_id, &final_state, &sig);
 
     let ch = client.get_channel(&channel_id);
@@ -635,7 +636,7 @@ fn test_full_lifecycle_dispute() {
         nonce: 1,
         balance: 100,
     };
-    let sig1 = sign_state(&env, &sk, &pk, &state1);
+    let sig1 = sign_state(&env, &sk, &pk, &channel_id, &state1);
     client.update_state(&channel_id, &state1, &sig1);
     client.close_channel(&channel_id, &state1, &sig1);
 
@@ -643,7 +644,7 @@ fn test_full_lifecycle_dispute() {
         nonce: 2,
         balance: 500,
     };
-    let sig2 = sign_state(&env, &sk, &pk, &state2);
+    let sig2 = sign_state(&env, &sk, &pk, &channel_id, &state2);
     client.dispute(&channel_id, &state2, &sig2);
 
     // The dispute settles after its window elapses.
@@ -672,14 +673,14 @@ fn test_dispute_then_counter_evidence_then_finalize() {
         nonce: 1,
         balance: 100,
     };
-    let sig1 = sign_state(&env, &sk, &pk, &state1);
+    let sig1 = sign_state(&env, &sk, &pk, &channel_id, &state1);
     client.close_channel(&channel_id, &state1, &sig1);
 
     let state2 = StateUpdate {
         nonce: 2,
         balance: 300,
     };
-    let sig2 = sign_state(&env, &sk, &pk, &state2);
+    let sig2 = sign_state(&env, &sk, &pk, &channel_id, &state2);
     client.dispute(&channel_id, &state2, &sig2);
 
     // Sender replies with counter-evidence: an even newer signed state.
@@ -687,7 +688,7 @@ fn test_dispute_then_counter_evidence_then_finalize() {
         nonce: 3,
         balance: 600,
     };
-    let sig3 = sign_state(&env, &sk, &pk, &state3);
+    let sig3 = sign_state(&env, &sk, &pk, &channel_id, &state3);
     client.submit_counter_evidence(&channel_id, &state3, &sig3);
 
     let ch = client.get_channel(&channel_id);
@@ -717,13 +718,21 @@ fn test_late_counter_proof_extends_the_dispute_window() {
         nonce: 1,
         balance: 100,
     };
-    client.close_channel(&channel_id, &state1, &sign_state(&env, &sk, &pk, &state1));
+    client.close_channel(
+        &channel_id,
+        &state1,
+        &sign_state(&env, &sk, &pk, &channel_id, &state1),
+    );
 
     let state2 = StateUpdate {
         nonce: 2,
         balance: 200,
     };
-    client.dispute(&channel_id, &state2, &sign_state(&env, &sk, &pk, &state2));
+    client.dispute(
+        &channel_id,
+        &state2,
+        &sign_state(&env, &sk, &pk, &channel_id, &state2),
+    );
 
     let disputed_at = client.get_channel(&channel_id).disputed_at;
     let period = client.get_channel(&channel_id).challenge_period;
@@ -735,7 +744,11 @@ fn test_late_counter_proof_extends_the_dispute_window() {
         nonce: 3,
         balance: 300,
     };
-    client.submit_counter_evidence(&channel_id, &state3, &sign_state(&env, &sk, &pk, &state3));
+    client.submit_counter_evidence(
+        &channel_id,
+        &state3,
+        &sign_state(&env, &sk, &pk, &channel_id, &state3),
+    );
 
     // The window moved forward past its original deadline.
     assert!(client.get_channel(&channel_id).disputed_at > disputed_at);
@@ -770,12 +783,20 @@ fn test_dispute_extension_cap_is_enforced() {
         nonce: 1,
         balance: 100,
     };
-    client.close_channel(&channel_id, &state1, &sign_state(&env, &sk, &pk, &state1));
+    client.close_channel(
+        &channel_id,
+        &state1,
+        &sign_state(&env, &sk, &pk, &channel_id, &state1),
+    );
     let state2 = StateUpdate {
         nonce: 2,
         balance: 200,
     };
-    client.dispute(&channel_id, &state2, &sign_state(&env, &sk, &pk, &state2));
+    client.dispute(
+        &channel_id,
+        &state2,
+        &sign_state(&env, &sk, &pk, &channel_id, &state2),
+    );
 
     // Three late counter-proofs each extend the window by one stretch.
     for i in 1..=3u32 {
@@ -786,7 +807,7 @@ fn test_dispute_extension_cap_is_enforced() {
             nonce: 2 + i as u64,
             balance: 100 * (i as i128 + 2),
         };
-        let sig = sign_state(&env, &sk, &pk, &state);
+        let sig = sign_state(&env, &sk, &pk, &channel_id, &state);
         client.submit_counter_evidence(&channel_id, &state, &sig);
     }
     assert_eq!(client.get_channel(&channel_id).dispute_extensions, 3);
@@ -798,7 +819,7 @@ fn test_dispute_extension_cap_is_enforced() {
         nonce: 6,
         balance: 900,
     };
-    let sig = sign_state(&env, &sk, &pk, &state);
+    let sig = sign_state(&env, &sk, &pk, &channel_id, &state);
     assert_eq!(
         client.try_submit_counter_evidence(&channel_id, &state, &sig),
         Err(Ok(Error::DisputeExtensionLimitReached))
@@ -819,14 +840,14 @@ fn test_finalize_dispute_before_window_fails() {
         nonce: 1,
         balance: 100,
     };
-    let sig1 = sign_state(&env, &sk, &pk, &state1);
+    let sig1 = sign_state(&env, &sk, &pk, &channel_id, &state1);
     client.close_channel(&channel_id, &state1, &sig1);
 
     let state2 = StateUpdate {
         nonce: 2,
         balance: 300,
     };
-    let sig2 = sign_state(&env, &sk, &pk, &state2);
+    let sig2 = sign_state(&env, &sk, &pk, &channel_id, &state2);
     client.dispute(&channel_id, &state2, &sig2);
 
     // Still inside the dispute window.
@@ -867,14 +888,14 @@ fn test_submit_counter_evidence_after_dispute_window_fails() {
         nonce: 1,
         balance: 100,
     };
-    let sig1 = sign_state(&env, &sk, &pk, &state1);
+    let sig1 = sign_state(&env, &sk, &pk, &channel_id, &state1);
     client.close_channel(&channel_id, &state1, &sig1);
 
     let state2 = StateUpdate {
         nonce: 2,
         balance: 300,
     };
-    let sig2 = sign_state(&env, &sk, &pk, &state2);
+    let sig2 = sign_state(&env, &sk, &pk, &channel_id, &state2);
     client.dispute(&channel_id, &state2, &sig2);
 
     let ch = client.get_channel(&channel_id);
@@ -884,7 +905,7 @@ fn test_submit_counter_evidence_after_dispute_window_fails() {
         nonce: 3,
         balance: 600,
     };
-    let sig3 = sign_state(&env, &sk, &pk, &state3);
+    let sig3 = sign_state(&env, &sk, &pk, &channel_id, &state3);
     assert_eq!(
         client.try_submit_counter_evidence(&channel_id, &state3, &sig3),
         Err(Ok(Error::ChallengeExpired))
@@ -905,7 +926,7 @@ fn test_submit_counter_evidence_on_non_disputed_fails() {
         nonce: 1,
         balance: 100,
     };
-    let sig1 = sign_state(&env, &sk, &pk, &state1);
+    let sig1 = sign_state(&env, &sk, &pk, &channel_id, &state1);
     client.close_channel(&channel_id, &state1, &sig1);
 
     // Channel is closed but not disputed — counter-evidence is invalid here.
@@ -913,7 +934,7 @@ fn test_submit_counter_evidence_on_non_disputed_fails() {
         nonce: 2,
         balance: 300,
     };
-    let sig2 = sign_state(&env, &sk, &pk, &state2);
+    let sig2 = sign_state(&env, &sk, &pk, &channel_id, &state2);
     assert_eq!(
         client.try_submit_counter_evidence(&channel_id, &state2, &sig2),
         Err(Ok(Error::ChannelNotOpen))
@@ -985,7 +1006,7 @@ fn test_out_of_order_nonce_arrival_accepted() {
         nonce: 5,
         balance: 100,
     };
-    let sig5 = sign_state(&env, &sk, &pk, &state5);
+    let sig5 = sign_state(&env, &sk, &pk, &channel_id, &state5);
     client.update_state(&channel_id, &state5, &sig5);
 
     // Nonce 3 arrives afterwards: fresh bit, balance grows — accepted.
@@ -993,7 +1014,7 @@ fn test_out_of_order_nonce_arrival_accepted() {
         nonce: 3,
         balance: 200,
     };
-    let sig3 = sign_state(&env, &sk, &pk, &state3);
+    let sig3 = sign_state(&env, &sk, &pk, &channel_id, &state3);
     client.update_state(&channel_id, &state3, &sig3);
 
     let ch = client.get_channel(&channel_id);
@@ -1023,14 +1044,14 @@ fn test_replayed_nonce_rejected_after_out_of_order_use() {
         nonce: 5,
         balance: 100,
     };
-    let sig5 = sign_state(&env, &sk, &pk, &state5);
+    let sig5 = sign_state(&env, &sk, &pk, &channel_id, &state5);
     client.update_state(&channel_id, &state5, &sig5);
 
     let state3 = StateUpdate {
         nonce: 3,
         balance: 200,
     };
-    let sig3 = sign_state(&env, &sk, &pk, &state3);
+    let sig3 = sign_state(&env, &sk, &pk, &channel_id, &state3);
     client.update_state(&channel_id, &state3, &sig3);
 
     // Replay of the out-of-order nonce 3 (balance would even be valid).
@@ -1038,7 +1059,7 @@ fn test_replayed_nonce_rejected_after_out_of_order_use() {
         nonce: 3,
         balance: 300,
     };
-    let sig_r3 = sign_state(&env, &sk, &pk, &replay3);
+    let sig_r3 = sign_state(&env, &sk, &pk, &channel_id, &replay3);
     assert_eq!(
         client.try_update_state(&channel_id, &replay3, &sig_r3),
         Err(Ok(Error::StaleState))
@@ -1049,7 +1070,7 @@ fn test_replayed_nonce_rejected_after_out_of_order_use() {
         nonce: 5,
         balance: 400,
     };
-    let sig_r5 = sign_state(&env, &sk, &pk, &replay5);
+    let sig_r5 = sign_state(&env, &sk, &pk, &channel_id, &replay5);
     assert_eq!(
         client.try_update_state(&channel_id, &replay5, &sig_r5),
         Err(Ok(Error::StaleState))
@@ -1073,7 +1094,7 @@ fn test_nonce_window_slide_rejects_behind_nonces() {
         nonce: 2,
         balance: 100,
     };
-    let sig2 = sign_state(&env, &sk, &pk, &state2);
+    let sig2 = sign_state(&env, &sk, &pk, &channel_id, &state2);
     client.update_state(&channel_id, &state2, &sig2);
 
     // Jump past the first window: 300 lands in bucket base 256.
@@ -1081,7 +1102,7 @@ fn test_nonce_window_slide_rejects_behind_nonces() {
         nonce: 300,
         balance: 200,
     };
-    let sig300 = sign_state(&env, &sk, &pk, &state300);
+    let sig300 = sign_state(&env, &sk, &pk, &channel_id, &state300);
     client.update_state(&channel_id, &state300, &sig300);
 
     let window = client.get_nonce_window(&channel_id);
@@ -1096,7 +1117,7 @@ fn test_nonce_window_slide_rejects_behind_nonces() {
         nonce: 300,
         balance: 300,
     };
-    let sig_r = sign_state(&env, &sk, &pk, &replay);
+    let sig_r = sign_state(&env, &sk, &pk, &channel_id, &replay);
     assert_eq!(
         client.try_update_state(&channel_id, &replay, &sig_r),
         Err(Ok(Error::StaleState))
@@ -1107,7 +1128,7 @@ fn test_nonce_window_slide_rejects_behind_nonces() {
         nonce: 2,
         balance: 400,
     };
-    let sig_old = sign_state(&env, &sk, &pk, &old);
+    let sig_old = sign_state(&env, &sk, &pk, &channel_id, &old);
     assert_eq!(
         client.try_update_state(&channel_id, &old, &sig_old),
         Err(Ok(Error::StaleState))
@@ -1117,10 +1138,53 @@ fn test_nonce_window_slide_rejects_behind_nonces() {
         nonce: 301,
         balance: 500,
     };
-    let sig301 = sign_state(&env, &sk, &pk, &state301);
+    let sig301 = sign_state(&env, &sk, &pk, &channel_id, &state301);
     client.update_state(&channel_id, &state301, &sig301);
     assert_eq!(client.get_channel(&channel_id).balance, 500);
 }
+/// Domain separation (issue #1072): a valid state signature for one channel
+/// must not be accepted on another channel opened between the same parties,
+/// even with identical balances and a fresh nonce window.
+#[test]
+fn test_cross_channel_state_replay_is_rejected() {
+    let (env, sender, receiver, _token, sk) = setup();
+    let contract = env.register(StateChannel, ());
+    let client = StateChannelClient::new(&env, &contract);
+    client.initialize(&_token);
+
+    let pk = pubkey_from_signing_key(&env, &sk);
+    let channel_one = make_channel(&env, &client, &sender, &receiver, &pk, 1000, 720);
+    let channel_two = make_channel(&env, &client, &sender, &receiver, &pk, 1000, 720);
+    assert_ne!(channel_one, channel_two);
+
+    let state = StateUpdate {
+        nonce: 1,
+        balance: 500,
+    };
+    // A valid signature for channel one is consumed by channel one.
+    let sig_one = sign_state(&env, &sk, &pk, &channel_one, &state);
+    client.update_state(&channel_one, &state, &sig_one);
+
+    // The same signed state submitted to channel two is rejected because the
+    // channel id is part of the signed digest (ed25519 verification traps).
+    let replay = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        client.try_update_state(&channel_two, &state, &sig_one)
+    }));
+    assert!(
+        matches!(replay, Err(_) | Ok(Err(Ok(_))) | Ok(Err(Err(_)))),
+        "a state signed for channel one must not be accepted on channel two"
+    );
+    let untouched = client.get_channel(&channel_two);
+    assert_eq!(untouched.nonce, 0);
+    assert_eq!(untouched.balance, 0);
+    assert_eq!(untouched.nonce_window.channel_id, channel_two);
+
+    // A signature over channel two's id is accepted normally.
+    let sig_two = sign_state(&env, &sk, &pk, &channel_two, &state);
+    client.update_state(&channel_two, &state, &sig_two);
+    assert_eq!(client.get_channel(&channel_two).balance, 500);
+}
+
 /// A signed state that lowers the receiver's entitlement is stale even when
 /// its nonce is fresh — the balance-regression guard (issue #374).
 #[test]
@@ -1137,14 +1201,14 @@ fn test_balance_regression_rejected_with_fresh_nonce() {
         nonce: 1,
         balance: 500,
     };
-    let sig = sign_state(&env, &sk, &pk, &state);
+    let sig = sign_state(&env, &sk, &pk, &channel_id, &state);
     client.update_state(&channel_id, &state, &sig);
 
     let regressed = StateUpdate {
         nonce: 2,
         balance: 300,
     };
-    let sig_r = sign_state(&env, &sk, &pk, &regressed);
+    let sig_r = sign_state(&env, &sk, &pk, &channel_id, &regressed);
     assert_eq!(
         client.try_update_state(&channel_id, &regressed, &sig_r),
         Err(Ok(Error::StaleState))
@@ -1178,7 +1242,7 @@ mod verify_zk_commitment_tests {
             nonce: 1,
             balance: 500,
         };
-        let sig = sign_state(&env, &sk, &pk, &state);
+        let sig = sign_state(&env, &sk, &pk, &channel_id, &state);
         client.update_state(&channel_id, &state, &sig);
 
         let value = 400i128;
@@ -1206,7 +1270,7 @@ mod verify_zk_commitment_tests {
             nonce: 1,
             balance: 500,
         };
-        let close_sig = sign_state(&env, &sk, &pk, &close_state);
+        let close_sig = sign_state(&env, &sk, &pk, &channel_id, &close_state);
         client.close_channel(&channel_id, &close_state, &close_sig);
         assert_eq!(client.get_channel(&channel_id).phase, ChannelPhase::Closed);
 
@@ -1236,7 +1300,7 @@ mod verify_zk_commitment_tests {
             nonce: 1,
             balance: 500,
         };
-        let sig = sign_state(&env, &sk, &pk, &state);
+        let sig = sign_state(&env, &sk, &pk, &channel_id, &state);
         client.update_state(&channel_id, &state, &sig);
 
         let value = 400i128;
@@ -1268,7 +1332,7 @@ mod verify_zk_commitment_tests {
             nonce: 1,
             balance: 500,
         };
-        let sig = sign_state(&env, &sk, &pk, &state);
+        let sig = sign_state(&env, &sk, &pk, &channel_id, &state);
         client.update_state(&channel_id, &state, &sig);
 
         let value = 501i128; // channel balance is 500
@@ -1295,7 +1359,7 @@ mod verify_zk_commitment_tests {
             nonce: 1,
             balance: 500,
         };
-        let sig = sign_state(&env, &sk, &pk, &state);
+        let sig = sign_state(&env, &sk, &pk, &channel_id, &state);
         client.update_state(&channel_id, &state, &sig);
 
         let value = -1i128;
