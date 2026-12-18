@@ -9,6 +9,15 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
+- **`state-channel` (issues #1181, #1186): extend instance TTL on hashlock reveal and fix dispute helper doc.**
+  `hashlock::resolve_payment` now calls `extend_instance_ttl` with `TTL_THRESHOLD` and `TTL_EXTEND` after writing the updated channel on the success path; added a test asserting instance TTL before and after reveal (and unchanged on error paths). Fixed `dispute::ensure_window_open`'s doc comment to name `Error::ChallengeExpired`.
+
+- **`cross-chain` (issue #1179): require admin authorization in `initialize`.**
+  `CrossChainBridge::initialize` now calls `admin.require_auth()` before checking initialization or writing storage, preventing an unauthorized first caller from claiming the admin role. Added a test verifying `initialize` fails without admin auth and leaves storage untouched.
+
+- **`governance` (issue #1177): report timelock call hash mismatches with a distinct error.**
+  Added `Error::TimelockCallMismatch` (code 35) and returned it from `timelock::require_matured` when a queued proposal's call hash diverges from its current calldata, keeping `Error::TimelockRequired` for missing queue entries. Added a test asserting both errors.
+
 - **`insurance` (issue #1204): reject zero divisor in `mul_div`.**
   `mul_div(a, b, c)` now returns `Err(Error::ArithmeticOverflow)` when `c == 0` instead of silently returning `Ok(a)`. Added unit tests covering zero and non-zero divisors.
 
