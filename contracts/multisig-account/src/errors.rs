@@ -39,4 +39,8 @@ pub enum Error {
     /// An approval aged past the stale-signature TTL (14 days) and no longer
     /// counts toward the threshold; re-collect the approvals (issue #449).
     StaleSignature = 14,
+    ZeroThreshold = 15,
+    DuplicateSignerAddition = 16,
+    SignerAddRemoveConflict = 17,
+    ZeroSignerAddress = 18,
 }

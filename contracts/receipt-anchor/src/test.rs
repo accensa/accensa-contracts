@@ -1236,6 +1236,30 @@ fn test_spam_beyond_burst_rejected() {
 }
 
 #[test]
+fn interval_configures_the_live_bucket() {
+    let (env, client, merchant) = setup();
+    init(&env, &client, &merchant);
+    env.ledger().with_mut(|li| li.timestamp = 1000);
+    client.set_anchor_rate_limit(&4, &30);
+    assert_eq!(client.get_min_anchor_interval(), 0);
+    client.anchor_batch(&DEFAULT_SHARD, &root_of(&env, 1), &1, &0, &10);
+
+    env.ledger().with_mut(|li| li.timestamp = 1059);
+    client.set_min_anchor_interval(&60);
+    assert_eq!(client.get_anchor_rate_limit().burst_capacity, 1);
+    client.anchor_batch(&DEFAULT_SHARD, &root_of(&env, 2), &1, &11, &20);
+    env.ledger().with_mut(|li| li.timestamp = 1118);
+    assert_eq!(
+        client.try_anchor_batch(&DEFAULT_SHARD, &root_of(&env, 3), &1, &21, &30),
+        Err(Ok(Error::AnchorRateLimited))
+    );
+    env.ledger().with_mut(|li| li.timestamp = 1119);
+    client.anchor_batch(&DEFAULT_SHARD, &root_of(&env, 3), &1, &21, &30);
+    client.set_min_anchor_interval(&0);
+    client.anchor_batch(&DEFAULT_SHARD, &root_of(&env, 4), &1, &31, &40);
+}
+
+#[test]
 fn test_tokens_refill_after_interval() {
     let (env, client, merchant) = setup();
     init(&env, &client, &merchant);
@@ -1759,10 +1783,28 @@ fn test_anchor_interval_updated_event_emitted() {
         Symbol::new(&env, "new_interval").into_val(&env),
         90u32.into_val(&env),
     );
+    let mut rate = Map::<Val, Val>::new(&env);
+    rate.set(
+        Symbol::new(&env, "ledger").into_val(&env),
+        900u32.into_val(&env),
+    );
+    rate.set(
+        Symbol::new(&env, "new_burst_capacity").into_val(&env),
+        1u32.into_val(&env),
+    );
+    rate.set(
+        Symbol::new(&env, "new_refill_interval_secs").into_val(&env),
+        90u32.into_val(&env),
+    );
     assert_eq!(
         env.events().all().filter_by_contract(&client.address),
         vec![
             &env,
+            (
+                client.address.clone(),
+                (Symbol::new(&env, "rate_limit_updated_event"), 0u32, 0u32).into_val(&env),
+                rate.into_val(&env)
+            ),
             (
                 client.address.clone(),
                 (Symbol::new(&env, "anchor_interval_updated_event"), 0u32).into_val(&env),
@@ -1783,10 +1825,28 @@ fn test_anchor_interval_updated_event_emitted() {
         Symbol::new(&env, "new_interval").into_val(&env),
         0u32.into_val(&env),
     );
+    let mut rate = Map::<Val, Val>::new(&env);
+    rate.set(
+        Symbol::new(&env, "ledger").into_val(&env),
+        900u32.into_val(&env),
+    );
+    rate.set(
+        Symbol::new(&env, "new_burst_capacity").into_val(&env),
+        0u32.into_val(&env),
+    );
+    rate.set(
+        Symbol::new(&env, "new_refill_interval_secs").into_val(&env),
+        0u32.into_val(&env),
+    );
     assert_eq!(
         env.events().all().filter_by_contract(&client.address),
         vec![
             &env,
+            (
+                client.address.clone(),
+                (Symbol::new(&env, "rate_limit_updated_event"), 1u32, 90u32).into_val(&env),
+                rate.into_val(&env)
+            ),
             (
                 client.address.clone(),
                 (Symbol::new(&env, "anchor_interval_updated_event"), 90u32).into_val(&env),
