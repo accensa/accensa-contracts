@@ -9,6 +9,9 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
+- **`governance` (issue #1199): keep optimistic veto marker alive on the deadline ledger.**
+  `optimistic::veto` now extends the temporary `OptimisticVeto` marker TTL by `remaining_ttl.saturating_add(1)` so a veto cast on `now == challenge_deadline_ledger` does not receive a zero TTL and allow a duplicate veto. Added a boundary test at the deadline ledger.
+
 - **`governance` (issue #1066): unify proposal vote tallying.** `Governance::vote` (and `vote_anonymous`) now call `voting::accumulate_quadratic_weight` instead of duplicating inline yes/no weight updates; the unused-code annotation is removed. Tests assert yes/no tallies and dissent tracking stay consistent.
 
 - **`refund-vault` (issue #1071): validate yield strategy interface.** `approve_yield_strategy` and `deploy_to_yield` probe the read-only strategy endpoints (`total_balance`, `accrued_yield`) with `try_invoke_contract` and reject incompatible contracts or plain addresses with the new `Error::InvalidStrategyInterface` (code 333), before any float is transferred.
