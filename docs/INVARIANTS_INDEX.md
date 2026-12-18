@@ -1,10 +1,22 @@
 # Invariants Index
 
 A single map from each contract's enforced invariants to the code path that
-enforces them and the test that covers them. The two original contracts
-(`RefundVault`, `ReceiptAnchor`) are also summarised in the
-[README](../README.md#enforced-invariants--test-coverage-mapping); this index
-extends that matrix to the six other production contracts.
+enforces them and the test that covers them. This index currently covers **8 of
+the 17 deployable contracts** in `contracts/`: the two original x402 contracts
+(`RefundVault`, `ReceiptAnchor`, also summarised in the
+[README](../README.md#enforced-invariants--test-coverage-mapping)) plus six
+additional production contracts (`Governance`, `MultisigAccount`,
+`UptoAuthorization`, `CrossChain`, `StreamVault`, `Treasury`).
+
+**Uncovered deployable contracts (9):** `InsurancePool` (`insurance`), `Oracle`
+(`oracle`), `Privacy` (`privacy`), `ReceiptShard` (`receipt-shard`),
+`RefundPolicyTime` (`refund-policy-time`), `RefundPolicyVdf`
+(`refund-policy-vdf`), `RefundVaultFactory` (`refund-vault-factory`),
+`Reputation` (`reputation`), and `StateChannel` (`state-channel`).
+
+**Non-deployable workspace crates (2):** `accensa-common` (`common`) and
+`testutils` are shared library / test-support crates rather than standalone
+contract deployments.
 
 Test references are `contracts/<crate>/src/<file>` -> test function name. When a
 test is renamed, update the row in the same change.

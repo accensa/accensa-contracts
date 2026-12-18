@@ -10,16 +10,28 @@
 # BASELINE PROVENANCE (read this before touching any `*_limit` below)
 # ---------------------------------------------------------------------------
 # The `*_limit` values under `[functions.*]` are the COMMITTED BASELINES. They
-# were captured with `cargo budget-report` (Tier B, network simulation on
-# testnet) and cross-checked against the local WASM-mode Tier A macro estimates
-# (see `contracts/*/src/budget_test.rs`), then rounded UP to a conservative
-# ceiling. They are NOT regenerated automatically on every run.
+# are captured from measurements and rounded UP to a conservative ceiling, and
+# they are NOT regenerated automatically on every run.
+#
+# Two measurement tiers exist (see docs/BENCHMARKS.md § Methodology):
+#   * Tier A — local WASM-mode gates in `contracts/*/src/budget_test.rs`. The
+#     CPU ceilings below that name a Tier A test use that test's measured
+#     baseline × 1.15, rounded up to the committed gate value. The test is the
+#     traceable source for the number.
+#   * Tier B — `cargo budget-report` network simulation on testnet. It needs a
+#     funded testnet identity AND pre-seeded fixture state (an initialized
+#     ReceiptAnchor with shard 0 populated, or a pre-funded RefundVault). No
+#     Tier B read/write measurement exists in this repository yet, so the
+#     Where no Tier B network measurement is available, the read/write limits
+#     are omitted rather than guessed. `cargo-budget-report` treats a missing
+#     `*_limit` as "report only, do not enforce".
 #
 # Per-function tolerance = 15%. A measured value that exceeds
 # `baseline * 1.15` fails CI when `cargo budget-report --check` runs on post-merge
 # testnet builds. To update a baseline, re-measure
 # (`cargo budget-report --derive-limits`, or re-run the Tier A macros with the
 # limit temporarily raised), review the diff, and commit the change deliberately.
+# Do not add a limit that is not traceable to a measurement.
 #
 # Network limits are the Stellar per-transaction maxima published at
 # https://lab.stellar.org/network-limits (mainnet, 2025; testnet tracks these
@@ -44,39 +56,69 @@ source = "alice"
 # simulate. The authoritative per-PR gate is the Tier A macro suite
 # (`cargo test --features budget-assert`), which runs without a network.
 
+# ── ReceiptAnchor / ReceiptShard ────────────────────────────────────────────
+# Issue #1129: each batch size is re-measured separately. `anchor_batch`
+# stores only the Merkle root and the scalar `count` in one BatchRecord; it
+# does not write one entry per receipt, so its cost is O(1) in `count`. Fresh
+# Tier A WASM-mode measurements on 2026-12-17, one per size:
+#   * budget_anchor_batch_count_1    -> 2,632,134 CPU (3,936,375 memory bytes)
+#   * budget_anchor_batch_count_500  -> 2,632,134 CPU (3,936,375 memory bytes)
+#   * budget_anchor_batch_count_1000 -> 2,632,134 CPU (3,936,375 memory bytes)
+# The limits are equal because the three independent measurements are equal,
+# not because a value was copied. The committed Tier A gate for all three is
+# 3,286,000 CPU (2,857,051 × 1.15, #419), which is kept as the conservative
+# ceiling above the fresh measurement. Read/write limits are omitted: they
+# need a Tier B simulation, and no signed result is committed for these entry
+# points.
+
 [functions.anchor_batch_1]
 args = ["--count", "1"]
-cpu_limit = 2000000
-read_limit = 10000
-write_limit = 10000
+cpu_limit = 3286000
 
 [functions.anchor_batch_500]
 args = ["--count", "500"]
-cpu_limit = 2000000
-read_limit = 10000
-write_limit = 10000
+cpu_limit = 3286000
 
 [functions.anchor_batch_1000]
 args = ["--count", "1000"]
-cpu_limit = 2000000
-read_limit = 10000
-write_limit = 10000
+cpu_limit = 3286000
+
+# Issue #1130: the two proof depths have different costs, so they get separate
+# limits. Fresh Tier A WASM-mode measurements on 2026-12-17
+# (`contracts/receipt-anchor/src/budget_test.rs`):
+#   * budget_verify_receipt_depth_1  -> 1,193,067 CPU (depth 1)
+#   * budget_verify_receipt_depth_10 -> 2,279,536 CPU (depth 10)
+# Depth 10 hashes ten proof levels against one at depth 1, so its measured cost
+# is ~1.91× the depth-1 cost. The committed Tier A gates are 1,473,000 CPU and
+# 3,621,000 CPU; those distinct ceilings are kept here, each above its own
+# measured value. Read/write limits are omitted until a Tier B signed
+# measurement exists (the proof is read-only and writes no state).
 
 [functions.verify_receipt_depth_1]
 args = ["--depth", "1"]
-cpu_limit = 1000000
-read_limit = 5000
-write_limit = 1000
+cpu_limit = 1473000
 
 [functions.verify_receipt_depth_10]
 args = ["--depth", "10"]
-cpu_limit = 1000000
-read_limit = 5000
-write_limit = 1000
+cpu_limit = 3621000
+
+# Issue #1131: `ReceiptAnchor::prune_batches(shard_id, before_ledger)` takes a
+# shard id and a ledger bound; it has no `--max` argument because the work is
+# bounded on-chain by MAX_PRUNE_BATCHES (100). The invocation now decodes
+# against that signature:
+#   prune_batches --shard_id 0 --before_ledger 500000
+# Fixture: the router must be initialized and shard 0 must already hold at
+# least 100 batches anchored before ledger 500,000 (same fixture as Tier A
+# `budget_prune_batches_100` in contracts/receipt-anchor/src/budget_test.rs:
+# DEFAULT_SHARD = 0, 100 batches anchored at ledger 100, then pruned at ledger
+# 1,000,000 with before_ledger = 500,000). On a fresh deployment without this
+# pre-seeded shard the simulation fails before pruning and reports no cost.
+# Tier A gate: 22,212,000 CPU (fresh WASM-mode measurement on 2026-12-17:
+# 17,452,777 CPU in `budget_prune_batches_100`; committed gate retained).
 
 [functions.prune_batches_100]
-args = ["--before_ledger", "500000", "--max", "100"]
-cpu_limit = 5000000
+args = ["--shard_id", "0", "--before_ledger", "500000"]
+cpu_limit = 22212000
 read_limit = 20000
 write_limit = 20000
 
@@ -91,6 +133,22 @@ args = ["--amount", "600000"]
 cpu_limit = 1500000
 read_limit = 3000
 write_limit = 3000
+
+# Issue #1132: the remaining fund-moving RefundVault entry points have no
+# `[functions.*]` entry because a Tier B simulation cannot reach their body on
+# a fresh deployment: `cargo budget-report` deploys the vault with no admin,
+# settlement token, float or pre-funded vault fixture, so `withdraw`,
+# `claim_batch` and `process_batch` fail initialization/auth before any cost is
+# measured. A configured entry whose simulation fails makes `--check` fail, and
+# guessing a limit is not allowed, so they are intentionally omitted until a
+# pre-funded vault fixture exists:
+#   * `withdraw`       — no Tier B fixture; no Tier A gate yet.
+#   * `claim_batch`    — no Tier B fixture. Tier A covers it locally:
+#                        `budget_claim_batch` in
+#                        contracts/refund-vault/src/budget_test.rs measured
+#                        9,483,981 CPU on 2026-12-17 (committed gate 12,800,000).
+#   * `process_batch`  — no Tier B fixture; no Tier A gate yet (needs the same
+#                        pre-funded vault fixture and a batch of claims).
 
 # ---------------------------------------------------------------------------
 # soroban-cost-linter (Stage 1) — static analysis
