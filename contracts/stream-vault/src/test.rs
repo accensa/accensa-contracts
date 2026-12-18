@@ -5,7 +5,7 @@ extern crate std;
 use super::*;
 use proptest::prelude::*;
 use soroban_sdk::{
-    testutils::{Address as _, AuthorizedFunction, Ledger},
+    testutils::{storage::Instance as _, Address as _, AuthorizedFunction, Ledger},
     token::{StellarAssetClient, TokenClient},
     Address, Env, IntoVal, Symbol,
 };
@@ -56,6 +56,30 @@ fn open(s: &Setup) -> u64 {
 
 fn at(s: &Setup, ledger: u32) {
     s.env.ledger().set_sequence_number(ledger);
+}
+
+// ── Storage lifetime ─────────────────────────────────────────────────────
+
+/// The instance follows the workspace TTL policy in `accensa_common`, so a
+/// change there reaches this contract too.
+#[test]
+fn a_call_extends_the_instance_ttl_to_the_shared_default() {
+    let s = setup();
+    let id = open(&s);
+    let fresh = s
+        .env
+        .as_contract(&s.vault, || s.env.storage().instance().get_ttl());
+    // Age the instance to the shared low-water mark, then make a call.
+    at(
+        &s,
+        s.env.ledger().sequence() + fresh - accensa_common::storage::DEFAULT_TTL_LOW_WATER,
+    );
+    s.client.claim_stream(&id);
+
+    let ttl = s
+        .env
+        .as_contract(&s.vault, || s.env.storage().instance().get_ttl());
+    assert_eq!(ttl, DEFAULT_TTL_BUMP);
 }
 
 // ── Construction and creation ────────────────────────────────────────────

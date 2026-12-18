@@ -44,7 +44,7 @@
 
 #![no_std]
 
-use accensa_common::storage::extend_instance_ttl;
+use accensa_common::storage::{extend_instance_ttl_default, DEFAULT_TTL_BUMP};
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contractmeta, contracttype, token,
     Address, Env,
@@ -56,11 +56,6 @@ contractmeta!(
     key = "repo",
     val = "https://github.com/accensa/accensa-contracts"
 );
-
-/// Approximately 30 days of ledgers at ~5 seconds per ledger.
-const TTL_EXTEND: u32 = 518_400;
-/// Remaining TTL below which the instance TTL is bumped.
-const TTL_THRESHOLD: u32 = 100;
 
 /// Errors are local to this contract rather than added to
 /// `accensa_common::Error`: every contract that exposes the shared enum
@@ -252,7 +247,7 @@ fn store(env: &Env, stream_id: u64, stream: &DisbursementStream) {
     let extend_to = stream
         .stop_ledger
         .saturating_sub(env.ledger().sequence())
-        .saturating_add(TTL_EXTEND)
+        .saturating_add(DEFAULT_TTL_BUMP)
         .min(env.storage().max_ttl());
     env.storage()
         .persistent()
@@ -272,7 +267,7 @@ impl StreamVault {
     pub fn __constructor(env: Env, merchant: Address, token: Address) {
         env.storage().instance().set(&DataKey::Merchant, &merchant);
         env.storage().instance().set(&DataKey::Token, &token);
-        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
+        extend_instance_ttl_default(&env);
     }
 
     /// Open a stream: `buyer` escrows `deposit`, which streams to the
@@ -344,7 +339,7 @@ impl StreamVault {
         }
         .publish(&env);
 
-        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
+        extend_instance_ttl_default(&env);
         Ok(stream_id)
     }
 
@@ -383,7 +378,7 @@ impl StreamVault {
         }
         .publish(&env);
 
-        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
+        extend_instance_ttl_default(&env);
         Ok(amount)
     }
 
@@ -402,7 +397,7 @@ impl StreamVault {
         }
         stream.paused_at = Some(now);
         store(&env, stream_id, &stream);
-        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
+        extend_instance_ttl_default(&env);
 
         StreamPausedEvent {
             stream_id,
@@ -438,7 +433,7 @@ impl StreamVault {
             .ok_or(Error::MathOverflow)?;
         stream.paused_at = None;
         store(&env, stream_id, &stream);
-        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
+        extend_instance_ttl_default(&env);
 
         StreamResumedEvent {
             stream_id,
@@ -482,7 +477,7 @@ impl StreamVault {
         }
         .publish(&env);
 
-        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
+        extend_instance_ttl_default(&env);
         Ok((merchant_amount, buyer_amount))
     }
 

@@ -9,6 +9,8 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
+- **Stream vault (#1192):** Use the shared `accensa_common` TTL defaults instead of local copies of the same values. Behaviour is unchanged.
+
 - **Multisig account:** Extend storage through the 14-day approval window on
   initial and renewed approvals. Rotation now distinguishes zero thresholds,
   duplicate additions, conflicting edits and zero addresses (errors 15–18).
