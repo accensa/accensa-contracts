@@ -9,6 +9,9 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
+- **`insurance` (issue #1204): reject zero divisor in `mul_div`.**
+  `mul_div(a, b, c)` now returns `Err(Error::ArithmeticOverflow)` when `c == 0` instead of silently returning `Ok(a)`. Added unit tests covering zero and non-zero divisors.
+
 - **`privacy` (issues #1205, #1206): require creator auth on escrow creation and keep failed proofs non-destructive.**
   `create_escrow` now takes an authorizing `creator: Address`, calls `creator.require_auth()`, and records `creator` on `Escrow`. `verify_escrow` no longer transitions an escrow to terminal `Rejected` when a proof fails, leaving it `Pending` so a subsequent valid proof can succeed.
 
