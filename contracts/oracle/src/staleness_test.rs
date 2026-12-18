@@ -37,6 +37,7 @@ fn round(round_id: u64, answer: i128, updated_at: u32) -> RoundData {
 /// An initialized consumer plus its admin, without any rounds pushed.
 fn setup() -> (Env, ChainlinkConsumerClient<'static>, Address) {
     let env = Env::default();
+    env.mock_all_auths();
     env.ledger().with_mut(|l| l.sequence_number = BASE_SEQUENCE);
     let id = env.register(ChainlinkConsumer, ());
     let client = ChainlinkConsumerClient::new(&env, &id);
@@ -50,6 +51,7 @@ fn setup() -> (Env, ChainlinkConsumerClient<'static>, Address) {
 #[test]
 fn get_admin_is_none_before_initialize_and_some_after() {
     let env = Env::default();
+    env.mock_all_auths();
     let id = env.register(ChainlinkConsumer, ());
     let client = ChainlinkConsumerClient::new(&env, &id);
 
