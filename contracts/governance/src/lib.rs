@@ -186,6 +186,9 @@ pub enum Error {
     TimelockNotExpired = 33,
     /// The proposal is already in the timelock queue (issue #447).
     AlreadyQueued = 34,
+    /// The proposal's call no longer matches the hash recorded when it was
+    /// queued.
+    TimelockCallMismatch = 35,
 }
 
 /// Storage keys for governance's instance settings, member deposits, proposals and per-voter markers.

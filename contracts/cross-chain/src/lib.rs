@@ -54,12 +54,16 @@ pub struct CrossChainBridge;
 impl CrossChainBridge {
     /// Initialize the cross-chain bridge with admin, wrapped token address,
     /// and destination EVM chain ID.
+    ///
+    /// Requires `admin`'s authorization: the first caller is no longer trusted
+    /// by default to claim the admin role on an uninitialized deployment.
     pub fn initialize(
         env: Env,
         admin: Address,
         token: Address,
         destination_chain_id: u32,
     ) -> Result<(), Error> {
+        admin.require_auth();
         if env.storage().instance().has(&DataKey::Admin) {
             return Err(Error::AlreadyInitialized);
         }

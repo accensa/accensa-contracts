@@ -4,7 +4,7 @@ extern crate std;
 
 use accensa_common::Error;
 use soroban_sdk::{
-    testutils::{Address as _, Events, Ledger},
+    testutils::{Address as _, Events, Ledger, MockAuth, MockAuthInvoke},
     vec, Address, BytesN, Env, IntoVal,
 };
 
@@ -199,9 +199,35 @@ fn setup_bridge() -> (Env, CrossChainBridgeClient<'static>, Address) {
     let token_admin = Address::generate(&env);
     let token_id = env.register_stellar_asset_contract_v2(token_admin);
     let token_addr = token_id.address();
+    env.mock_auths(&[MockAuth {
+        address: &admin,
+        invoke: &MockAuthInvoke {
+            contract: &contract_id,
+            fn_name: "initialize",
+            args: (&admin, &token_addr, 1u32).into_val(&env),
+            sub_invokes: &[],
+        },
+    }]);
     client.initialize(&admin, &token_addr, &1);
+    env.set_auths(&[]);
 
     (env, client, admin)
+}
+
+#[test]
+fn test_initialize_requires_admin_auth() {
+    // No `mock_all_auths`: calling `initialize` without the admin's
+    // authorization must fail before writing any instance storage.
+    let env = Env::default();
+    let contract_id = env.register(CrossChainBridge, ());
+    let client = CrossChainBridgeClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let token = Address::generate(&env);
+
+    assert!(client.try_initialize(&admin, &token, &1).is_err());
+    assert_eq!(client.try_get_admin(), Err(Ok(Error::NotInitialized)));
+    assert_eq!(client.try_get_token(), Err(Ok(Error::NotInitialized)));
 }
 
 fn sample_guardian_set(env: &Env) -> GuardianSet {
