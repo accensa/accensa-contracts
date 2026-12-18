@@ -12,6 +12,9 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 - **`insurance` (issue #1204): reject zero divisor in `mul_div`.**
   `mul_div(a, b, c)` now returns `Err(Error::ArithmeticOverflow)` when `c == 0` instead of silently returning `Ok(a)`. Added unit tests covering zero and non-zero divisors.
 
+- **`governance` (issue #1199): keep optimistic veto marker alive on the deadline ledger.**
+  `optimistic::veto` now extends the temporary `OptimisticVeto` marker TTL by `remaining_ttl.saturating_add(1)` so a veto cast on `now == challenge_deadline_ledger` does not receive a zero TTL and allow a duplicate veto. Added a boundary test at the deadline ledger.
+
 - **`treasury`, `refund-vault-factory` (issue #583): return typed admin-guard errors.**
   Both `require_admin` implementations now return `Error::NotInitialized` when no admin is stored instead of trapping via `.expect(...)`; admin authorization is unchanged. The factory's `set_time_policy_contract` and `set_vdf_policy_contract` now propagate the error through `Result<(), Error>`. Added `admin_guard_test::admin_only_returns_not_initialized_on_a_fresh_instance` in both crates.
 

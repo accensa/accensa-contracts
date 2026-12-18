@@ -230,7 +230,12 @@ pub(crate) fn veto(env: &Env, voter: &Address, proposal_id: u64) -> Result<(), E
         proposal.vetoed = true;
     }
 
-    let remaining_ttl = proposal.challenge_deadline_ledger.saturating_sub(now);
+    // Extend at least 1 ledger past the challenge deadline so a veto cast on
+    // `now == challenge_deadline_ledger` does not expire immediately with TTL 0.
+    let remaining_ttl = proposal
+        .challenge_deadline_ledger
+        .saturating_sub(now)
+        .saturating_add(1);
     env.storage().temporary().set(&marker, &());
     env.storage()
         .temporary()
@@ -528,6 +533,36 @@ mod tests {
             h.gov
                 .try_optimistic_submit(&outsider, &target, &function, &args),
             Err(Ok(Error::NotAMember))
+        );
+    }
+
+    #[test]
+    fn veto_at_deadline_ledger_persists_marker_and_blocks_duplicate() {
+        let h = setup();
+        let (target, function, args) = set_value_call(&h.env, &h.target, 7);
+        let id = h.gov.optimistic_submit(&h.m1, &target, &function, &args);
+        let proposal = h.gov.get_optimistic_proposal(&id);
+
+        // Advance to the exact challenge deadline ledger (remaining_ttl == 0 before +1).
+        h.env
+            .ledger()
+            .set_sequence_number(proposal.challenge_deadline_ledger);
+
+        h.gov.veto_optimistic(&h.m1, &id);
+
+        // Temporary veto marker must remain readable on the deadline ledger.
+        let marker_present = h.env.as_contract(&h.gov.address, || {
+            h.env
+                .storage()
+                .temporary()
+                .has(&DataKey::OptimisticVeto(id, h.m1.clone()))
+        });
+        assert!(marker_present);
+
+        // A second veto by the same member at the deadline must fail with AlreadyVetoed.
+        assert_eq!(
+            h.gov.try_veto_optimistic(&h.m1, &id),
+            Err(Ok(Error::AlreadyVetoed))
         );
     }
 }
