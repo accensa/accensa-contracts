@@ -113,7 +113,10 @@ proptest! {
     #[test]
     fn admission_propagates_backwards_and_refusal_forwards(
         paid in 0u32..=MAX_PAID,
-        window in 0u32..=MAX_WINDOW,
+        // `window == 0` disables the gate (covered by
+        // `a_zero_window_admits_at_every_ledger`), so it has no window end to
+        // be monotone about.
+        window in 1u32..=MAX_WINDOW,
         claimed in 0u32..=MAX_CLAIM,
         later in 1u32..512,
     ) {
