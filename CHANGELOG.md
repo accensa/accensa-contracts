@@ -9,6 +9,12 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
+- **`state-channel`, `cross-chain`, `governance` (issues #1177, #1179, #1181, #1186):**
+  extend the instance TTL after a successful hashlock reveal, require admin
+  authorization when initializing the cross-chain bridge, correct the dispute
+  window doc comment, and return `Error::TimelockCallMismatch` when a queued
+  governance call's hash changes.
+
 - **Multisig account:** Extend storage through the 14-day approval window on
   initial and renewed approvals. Rotation now distinguishes zero thresholds,
   duplicate additions, conflicting edits and zero addresses (errors 15–18).
