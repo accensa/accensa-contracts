@@ -777,6 +777,11 @@ impl ReceiptAnchor {
             return Err(Error::InvalidRateLimitConfig);
         }
 
+        Self::write_rate_limit(&env, &config);
+        Ok(())
+    }
+
+    fn write_rate_limit(env: &Env, config: &RateLimitConfig) {
         // Capture the configuration in force before the overwrite so the event
         // can carry both sides of the change.
         let previous: RateLimitConfig = env
@@ -790,7 +795,7 @@ impl ReceiptAnchor {
 
         env.storage()
             .instance()
-            .set(&DataKey::RateLimitConfig, &config);
+            .set(&DataKey::RateLimitConfig, config);
 
         RateLimitUpdatedEvent {
             previous_burst_capacity: previous.burst_capacity,
@@ -799,9 +804,7 @@ impl ReceiptAnchor {
             new_refill_interval_secs: config.refill_interval_secs,
             ledger: env.ledger().sequence(),
         }
-        .publish(&env);
-
-        Ok(())
+        .publish(env);
     }
 
     /// Sets the minimum interval (in seconds) between consecutive anchors.
@@ -831,9 +834,7 @@ impl ReceiptAnchor {
             burst_capacity: u32::from(interval != 0),
             refill_interval_secs: interval,
         };
-        env.storage()
-            .instance()
-            .set(&DataKey::RateLimitConfig, &config);
+        Self::write_rate_limit(&env, &config);
 
         AnchorIntervalUpdatedEvent {
             previous_interval: previous,
@@ -1058,6 +1059,10 @@ impl ReceiptAnchor {
 
         Self::refill_bucket(&mut state, now, config);
         state.tokens = state.tokens.saturating_sub(1);
+        // A token carried over from a larger burst may predate this anchor.
+        if config.burst_capacity == 1 {
+            state.last_refill = now;
+        }
         env.storage().persistent().set(key, &state);
         env.storage()
             .persistent()
