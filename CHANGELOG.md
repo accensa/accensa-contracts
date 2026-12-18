@@ -9,6 +9,12 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
+- **Breaking (state-channel):** Reissue delegation certificates using
+  `accensa:delegation:v2`, followed by the contract address XDR, master and
+  ephemeral keys, expiry and channel ID. V1 signatures no longer verify.
+- **Receipt anchor:** The interval API now configures a one-token bucket.
+  Zero disables it. Reapply previously stored intervals after upgrading.
+
 - **`insurance` (issue #1204): reject zero divisor in `mul_div`.**
   `mul_div(a, b, c)` now returns `Err(Error::ArithmeticOverflow)` when `c == 0` instead of silently returning `Ok(a)`. Added unit tests covering zero and non-zero divisors.
 

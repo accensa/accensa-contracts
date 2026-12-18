@@ -1236,6 +1236,29 @@ fn test_spam_beyond_burst_rejected() {
 }
 
 #[test]
+fn interval_configures_the_live_bucket() {
+    let (env, client, merchant) = setup();
+    init(&env, &client, &merchant);
+    env.ledger().with_mut(|li| li.timestamp = 1000);
+    client.set_anchor_rate_limit(&4, &30);
+    assert_eq!(client.get_min_anchor_interval(), 0);
+    client.anchor_batch(&DEFAULT_SHARD, &root_of(&env, 1), &1, &0, &10);
+
+    client.set_min_anchor_interval(&60);
+    assert_eq!(client.get_anchor_rate_limit().burst_capacity, 1);
+    client.anchor_batch(&DEFAULT_SHARD, &root_of(&env, 2), &1, &11, &20);
+    env.ledger().with_mut(|li| li.timestamp = 1059);
+    assert_eq!(
+        client.try_anchor_batch(&DEFAULT_SHARD, &root_of(&env, 3), &1, &21, &30),
+        Err(Ok(Error::AnchorRateLimited))
+    );
+    env.ledger().with_mut(|li| li.timestamp = 1060);
+    client.anchor_batch(&DEFAULT_SHARD, &root_of(&env, 3), &1, &21, &30);
+    client.set_min_anchor_interval(&0);
+    client.anchor_batch(&DEFAULT_SHARD, &root_of(&env, 4), &1, &31, &40);
+}
+
+#[test]
 fn test_tokens_refill_after_interval() {
     let (env, client, merchant) = setup();
     init(&env, &client, &merchant);

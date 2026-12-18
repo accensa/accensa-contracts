@@ -53,9 +53,6 @@ pub enum DataKey {
     /// The installed `ReceiptShard` wasm hash, set at `initialize` and used by
     /// the router to deploy every subsequent storage shard.
     ShardWasmHash,
-    /// Admin-configured minimum interval, in seconds, between anchors.
-    /// `0` (the default) disables the check.
-    MinAnchorInterval,
     /// Maps a storage-shard index (`(batch_id-1) % SHARD_CAPACITY`, computed
     /// within a logical `shard_id`'s own stream) to the deployed storage
     /// shard's contract address. Keyed by `(logical shard_id, storage index)`
@@ -828,15 +825,15 @@ impl ReceiptAnchor {
             return Err(Error::InvalidAmount);
         }
 
-        let previous: u32 = env
-            .storage()
-            .instance()
-            .get(&DataKey::MinAnchorInterval)
-            .unwrap_or(0);
-
+        // Compatibility API: configure the same bucket that anchor_batch reads.
+        let previous = Self::get_min_anchor_interval(env.clone());
+        let config = RateLimitConfig {
+            burst_capacity: u32::from(interval != 0),
+            refill_interval_secs: interval,
+        };
         env.storage()
             .instance()
-            .set(&DataKey::MinAnchorInterval, &interval);
+            .set(&DataKey::RateLimitConfig, &config);
 
         AnchorIntervalUpdatedEvent {
             previous_interval: previous,
@@ -848,12 +845,14 @@ impl ReceiptAnchor {
         Ok(())
     }
 
-    /// Returns the current minimum anchor interval in seconds (read-only).
+    /// Only a single-token bucket guarantees a minimum gap between anchors.
     pub fn get_min_anchor_interval(env: Env) -> u32 {
-        env.storage()
-            .instance()
-            .get(&DataKey::MinAnchorInterval)
-            .unwrap_or(0)
+        let config = Self::get_anchor_rate_limit(env);
+        if config.burst_capacity == 1 {
+            config.refill_interval_secs
+        } else {
+            0
+        }
     }
 
     /// Sets the token asset in which every shard this router deploys pays
@@ -1071,6 +1070,8 @@ impl ReceiptAnchor {
     /// least one token was actually earned, so sub-interval time is never
     /// discarded while the bucket is still empty.
     fn refill_bucket(state: &mut BucketState, now: u64, config: &RateLimitConfig) {
+        // A smaller burst takes effect even before the next refill.
+        state.tokens = state.tokens.min(config.burst_capacity);
         let elapsed = now.saturating_sub(state.last_refill);
         if elapsed >= config.refill_interval_secs as u64 {
             let refilled = elapsed / config.refill_interval_secs as u64;
