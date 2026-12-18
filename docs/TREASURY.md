@@ -6,25 +6,26 @@ The `Treasury` contract manages token vesting allocations, strategy yield portfo
 
 ## Storage Key Layout
 
-The contract maintains twelve storage key variants in `DataKey` (`contracts/treasury/src/lib.rs:76`):
+The contract maintains sixteen storage key variants in `DataKey` (`contracts/treasury/src/lib.rs:76`):
 
 | Storage Key | Storage Type | Data Type | Description | Accessors (Getters) | Mutators |
 |---|---|---|---|---|---|
-| `Admin` | Instance | `Address` | The governance admin account | `get_admin` | `initialize` |
-| `Token` | Instance | `Address` | The primary vested token (SEP-41) | `get_token` | `initialize` |
-| `Schedule(Address)` | Persistent | `VestingSchedule` | A beneficiary's vesting schedule parameters | `get_schedule` | `create_schedule`, `claim_vested` |
-| `WhitelistedStrategy(Address)` | Instance | `bool` | Whether an external yield strategy is whitelisted | N/A | `whitelist_strategy`, `remove_strategy` |
-| `Allocation(Address)` | Instance | `StrategyAllocation` | Strategy target weight, capital cap, and deployed amount | `get_allocation`, `get_allocations` | `set_allocation`, `deploy_capital`, `recall_capital` |
-| `AllocationOrder` | Instance | `Vec<Address>` | Ordered list of allocated strategies | `get_allocations` | `set_allocation`, `remove_strategy` |
+| `Admin` | Instance | `Address` | The governance admin account | `get_admin` | `__constructor`, `initialize` |
+| `Token` | Instance | `Address` | The primary vested token (SEP-41) | `get_token` | `__constructor`, `initialize` |
+| `Schedule(Address)` | Persistent | `VestingSchedule` | A beneficiary's vesting schedule parameters | `get_schedule`, `vested_amount`, `claimable` | `add_schedule`, `add_team_schedule`, `claim_vested` |
+| `WhitelistedStrategy(Address)` | Instance | `bool` | Whether an external yield strategy is whitelisted | `is_strategy_whitelisted` | `whitelist_strategy`, `revoke_strategy` |
+| `Allocation(Address)` | Instance | `StrategyAllocation` | Strategy target weight and deployed amount | `get_allocation`, `get_allocations`, `get_deployed_total`, `get_yield_earned` | `set_allocations`, `rebalance_portfolio`, `recall_strategy` |
+| `AllocationOrder` | Instance | `Vec<Address>` | Ordered list of allocated strategies | `get_allocations` | `set_allocations` |
 | `ReserveBps` | Instance | `u32` | Share of treasury balance that must remain liquid (basis points) | `get_reserve_bps` | `set_reserve_bps` |
-| `ReentrancyLock` | Instance | `()` | Reentrancy guard held across strategy interactions | N/A | `reentrancy::ReentrancyGuard` |
-| `BuybackConfig` | Instance | `BuybackConfig` | Governance buyback configuration parameters | `get_buyback_config` | `configure_buyback` |
-| `StableToken` | Instance | `Address` | Primary stablecoin liquidated fee assets are swapped into | `get_stable_token` | `configure_liquidation` |
-| `Amm` | Instance | `Address` | Admin-approved AMM contract for fee liquidation and buybacks | `get_amm` | `configure_liquidation` |
-| `PriceFeed` | Instance | `Address` | Oracle price feed bounding liquidation slippage | `get_price_feed` | `configure_liquidation` |
-| `DistributionConfig` | Instance | `DistributionConfig` | Staking and yield distribution parameters | N/A | `configure_distribution` |
-| `DistributionState` | Instance | `DistributionState` | Global yield accumulator and total staked tracking | `get_distribution_state`, `get_accumulator` | `distribute_yield`, `stake`, `unstake` |
-| `UserDistribution(Address)` | Persistent | `UserDistribution` | User staking balance and reward debt checkpoints | `get_user_distribution` | `stake`, `unstake`, `claim_rewards` |
+| `ReentrancyLock` | Instance | `()` | Reentrancy guard held across strategy interactions | N/A | `rebalance_portfolio`, `recall_strategy` |
+| `BuybackConfig` | Instance | `BuybackConfig` | Governance buyback configuration parameters | `get_buyback_config` | `set_buyback_config` |
+| `StableToken` | Instance | `Address` | Primary stablecoin liquidated fee assets are swapped into | `get_stable_token` | `set_stable_token` |
+| `Amm` | Instance | `Address` | Admin-approved AMM contract for fee liquidation and buybacks | `get_amm` | `whitelist_amm`, `revoke_amm` |
+| `PriceFeed` | Instance | `Address` | Oracle price feed bounding liquidation slippage | `get_price_feed` | `set_price_feed` |
+| `DistributionConfig` | Instance | `Address` | Yield token distributed by the yield distribution module | N/A | `initialize_distribution` |
+| `DistributionState` | Instance | `DistributionState` | Global yield accumulator and total staked tracking | `get_distribution_state`, `get_accumulator` | `initialize_distribution`, `distribute_yield`, `stake`, `unstake` |
+| `UserDistribution(Address)` | Persistent | `UserDistribution` | User staking balance and reward debt checkpoints | `get_user_distribution`, `pending_yield` | `stake`, `unstake`, `claim_yield` |
+| `ScheduleCount` | Instance | `u32` | Total number of vesting schedules created | `get_schedule_count` | `add_schedule`, `add_team_schedule` |
 
 ## Disbursement Entry Points
 
