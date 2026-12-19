@@ -9,6 +9,12 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
+- **Breaking (`receipt-anchor` events, ships in 0.4.0, documented for #1139):** `AnchorEvent` and `PruneEvent` carry a leading `shard_id` topic. See [`docs/EVENTS.md`](docs/EVENTS.md) for the old and new tuples.
+
+- **`receipt-anchor`, `refund-vault` (issue #1138):** new read-only `get_version`, which `deploy.sh` now uses to verify a pubnet deployment.
+
+- **`deploy.sh` (issue #1137):** pubnet has no default `TOKEN`; the operator must set it. Testnet and futurenet keep the native-asset default.
+
 - **`treasury` (issue #1060):** `execute_buyback` and `claim_vested` now hold `accensa_common::reentrancy::ReentrancyGuard`, so a re-entrant DEX router or token is rejected with `Error::ReentrancyBlocked`.
 
 - **`common` (issue #1061):** Add `modules::stream()` and `modules::policy()` short symbols to the standard event schema.

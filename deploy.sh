@@ -9,8 +9,11 @@ set -euo pipefail
 # ---------------------------------------------------------------------------
 NETWORK="${NETWORK:-testnet}"
 IDENTITY="${IDENTITY:-deployer}"
-# Testnet native XLM SAC. Override with TOKEN=... to use USDC or another asset.
-TOKEN="${TOKEN:-CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC}"
+# Settlement token. Set TOKEN=... to choose one. Testnet and futurenet fall back
+# to the native XLM SAC (see apply_token_default); pubnet has no default, so a
+# mainnet vault can never be initialized with a test asset by omission.
+TOKEN="${TOKEN:-}"
+TESTNET_NATIVE_TOKEN="CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"
 # 17280 ledgers is approximately 1 day at ~5s per ledger.
 REFUND_WINDOW_LEDGERS="${REFUND_WINDOW_LEDGERS:-17280}"
 
@@ -81,6 +84,44 @@ if int.from_bytes(checksum, "little") != crc:
 PY
 }
 
+# Fill in the default token for the test networks only. Must run after
+# parse_args, because --network can change NETWORK. Pubnet is left empty here so
+# the pre-flight reports it alongside every other problem.
+apply_token_default() {
+  [ -n "$TOKEN" ] && return 0
+  case "$NETWORK" in
+    testnet | futurenet) TOKEN="$TESTNET_NATIVE_TOKEN" ;;
+    pubnet) ;;
+    *)
+      echo "Error: no default token for network '$NETWORK'. Set TOKEN=<asset contract id>." >&2
+      return 1
+      ;;
+  esac
+}
+
+# Print the version a deployed contract reports. The CLI prints a returned
+# string JSON-encoded ("0.3.0"), so the quotes are removed before comparing.
+read_contract_version() {
+  local out
+  out=$(stellar contract invoke --id "$1" --network "$NETWORK" \
+    --source "$IDENTITY" -- get_version 2>/dev/null) || {
+    echo "UNKNOWN"
+    return 0
+  }
+  printf '%s\n' "$out" | tail -n 1 | tr -d '"\r'
+}
+
+# Compare a deployed contract's version with the source version it was built from.
+verify_contract_version() {
+  local name="$1" id="$2" expected="$3" actual
+  actual=$(read_contract_version "$id")
+  echo "   $name version: $actual"
+  if [ "$actual" != "$expected" ]; then
+    echo "   ⚠️  Version mismatch! Expected $expected, got $actual" >&2
+    return 1
+  fi
+}
+
 validate_pubnet_config() {
   local config_file="$OUT_DIR/pubnet.env"
   local errors=0
@@ -94,7 +135,10 @@ validate_pubnet_config() {
     done < "$config_file"
   fi
 
-  if ! is_checksum_valid_contract_id "$TOKEN"; then
+  if [ -z "$TOKEN" ]; then
+    echo "❌ FAIL: TOKEN is not set. Pubnet has no default: set TOKEN=<pubnet asset contract id>." >&2
+    errors=$((errors + 1))
+  elif ! is_checksum_valid_contract_id "$TOKEN"; then
     echo "❌ FAIL: TOKEN is not a checksum-valid 56-character contract address (C...)." >&2
     errors=$((errors + 1))
   else
@@ -243,6 +287,7 @@ validate_pubnet() {
 # Argument parsing
 # ---------------------------------------------------------------------------
 parse_args "$@"
+apply_token_default
 
 # ---------------------------------------------------------------------------
 # Pubnet safety gate: all validation and confirmation happens BEFORE any
@@ -382,23 +427,8 @@ if [ "$NETWORK" = "pubnet" ]; then
   echo "🔍 Verifying deployed contract metadata..."
   verify_ok=true
 
-  echo -n "   ReceiptAnchor version: "
-  anchor_meta_version=$(stellar contract invoke --id "$ANCHOR_ID" --network "$NETWORK" \
-    --source "$IDENTITY" -- get_version 2>/dev/null || echo "UNKNOWN")
-  echo "$anchor_meta_version"
-  if [ "$anchor_meta_version" != "$ANCHOR_VERSION" ]; then
-    echo "   ⚠️  Version mismatch! Expected $ANCHOR_VERSION, got $anchor_meta_version" >&2
-    verify_ok=false
-  fi
-
-  echo -n "   RefundVault version:   "
-  vault_meta_version=$(stellar contract invoke --id "$VAULT_ID" --network "$NETWORK" \
-    --source "$IDENTITY" -- get_version 2>/dev/null || echo "UNKNOWN")
-  echo "$vault_meta_version"
-  if [ "$vault_meta_version" != "$VAULT_VERSION" ]; then
-    echo "   ⚠️  Version mismatch! Expected $VAULT_VERSION, got $vault_meta_version" >&2
-    verify_ok=false
-  fi
+  verify_contract_version "ReceiptAnchor" "$ANCHOR_ID" "$ANCHOR_VERSION" || verify_ok=false
+  verify_contract_version "RefundVault" "$VAULT_ID" "$VAULT_VERSION" || verify_ok=false
 
   if [ "$verify_ok" = false ]; then
     echo "" >&2

@@ -74,7 +74,13 @@ CURLMOCK
 
   eval "$(sed -n '/^sha256_of()/,/^# ----/p' "$SCRIPT" | head -n -1)"
   eval "$(sed -n '/^is_checksum_valid_contract_id()/,/^}/p' "$SCRIPT")"
+  eval "$(sed -n '/^apply_token_default()/,/^}/p' "$SCRIPT")"
+  eval "$(sed -n '/^read_contract_version()/,/^}/p' "$SCRIPT")"
+  eval "$(sed -n '/^verify_contract_version()/,/^}/p' "$SCRIPT")"
   eval "$(sed -n '/^validate_pubnet_config()/,/^}/p' "$SCRIPT")"
+  TESTNET_NATIVE_TOKEN=$(sed -n 's/^TESTNET_NATIVE_TOKEN="\(.*\)"$/\1/p' "$SCRIPT")
+  export TESTNET_NATIVE_TOKEN
+  export -f apply_token_default read_contract_version verify_contract_version
   eval "$(sed -n '/^probe_pubnet_network()/,/^}/p' "$SCRIPT")"
   eval "$(sed -n '/^validate_pubnet_network()/,/^}/p' "$SCRIPT")"
   eval "$(sed -n '/^validate_pubnet_artifacts()/,/^}/p' "$SCRIPT")"
@@ -306,6 +312,41 @@ assert_output_contains "artifact hash is unknown or invalid" "unknown anchor has
 setup
 VAULT_HASH="unknown"
 assert_output_contains "artifact hash is unknown or invalid" "unknown vault hash rejected" bash -c 'ANCHOR_WASM="$1" VAULT_WASM="$2" ANCHOR_HASH="$3" VAULT_HASH="$4" validate_pubnet_artifacts' _ "$ANCHOR_WASM" "$VAULT_WASM" "$ANCHOR_HASH" "$VAULT_HASH"
+
+echo ""
+echo "--- token default (#1137) ---"
+for net in testnet futurenet; do
+  NETWORK="$net"; TOKEN=""; apply_token_default
+  assert_eq "$TESTNET_NATIVE_TOKEN" "$TOKEN" "$net falls back to the native asset"
+done
+NETWORK="pubnet"; TOKEN=""; apply_token_default
+assert_eq "" "$TOKEN" "pubnet gets no default token"
+NETWORK="testnet"; TOKEN="CCHOSEN"; apply_token_default
+assert_eq "CCHOSEN" "$TOKEN" "an explicit TOKEN is kept"
+assert_output_contains "Set TOKEN=" "unknown network without TOKEN is refused" bash -c 'NETWORK=other TOKEN= apply_token_default'
+
+setup
+assert_output_contains "set TOKEN=<pubnet asset contract id>" "pubnet without TOKEN stops at the pre-flight" bash -c 'NETWORK=pubnet TOKEN= OUT_DIR="$1" validate_pubnet' _ "$OUT_DIR"
+
+echo ""
+echo "--- deployed version check (#1138) ---"
+# The CLI prints a returned string JSON-encoded, so the mock does too.
+setup
+cat > "$MOCK_GIT_DIR/stellar" <<'STELLARMOCK'
+#!/bin/bash
+[[ "$*" == *"-- get_version"* ]] || exit 1
+echo '"0.3.0"'
+STELLARMOCK
+NETWORK="pubnet"; IDENTITY="deployer"
+assert_eq "0.3.0" "$(read_contract_version CID)" "quotes are stripped from the reported version"
+assert_exit_zero "matching version passes" verify_contract_version ReceiptAnchor CID 0.3.0
+assert_output_contains "Version mismatch" "different version fails" verify_contract_version ReceiptAnchor CID 0.4.0
+
+cat > "$MOCK_GIT_DIR/stellar" <<'STELLARMOCK'
+#!/bin/bash
+exit 1
+STELLARMOCK
+assert_output_contains "got UNKNOWN" "a failed call is reported, not passed" verify_contract_version RefundVault CID 0.3.0
 
 echo ""
 echo "--- sha256_of: hash computation ---"
