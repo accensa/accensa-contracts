@@ -11,7 +11,7 @@ use super::*;
 use badges::Error as BadgeError;
 use soroban_sdk::{
     events::Event as _,
-    testutils::{Address as _, EnvTestConfig, Events as _},
+    testutils::{storage::Persistent as _, Address as _, EnvTestConfig, Events as _, Ledger as _},
     InvokeError,
 };
 
@@ -460,4 +460,67 @@ fn require_authority_admits_the_bound_admin_for_score_config() {
     let config = s.client.get_score_config();
     assert_eq!(config.gold_tier, 800);
     assert_eq!(config.zero_fee_tier, 950);
+}
+
+// ── Storage TTL (issue #1175) ────────────────────────────────────────────
+
+use accensa_common::storage::{DEFAULT_TTL_BUMP, DEFAULT_TTL_LOW_WATER};
+
+/// Remaining TTL of a persistent entry of the reputation contract.
+fn persistent_ttl(s: &Setup, key: &badges::DataKey) -> u32 {
+    s.env.as_contract(&s.client.address, || {
+        s.env.storage().persistent().get_ttl(key)
+    })
+}
+
+/// Move the ledger forward until `key` has exactly `DEFAULT_TTL_LOW_WATER`
+/// ledgers left, the point at which the shared policy extends it.
+fn decay_to_low_water(s: &Setup, key: &badges::DataKey) {
+    let elapsed = persistent_ttl(s, key) - DEFAULT_TTL_LOW_WATER;
+    s.env
+        .ledger()
+        .with_mut(|ledger| ledger.sequence_number += elapsed);
+    assert_eq!(persistent_ttl(s, key), DEFAULT_TTL_LOW_WATER);
+}
+
+/// `store` follows the shared policy in `accensa_common::storage`: a write
+/// leaves a fresh badge alone above the low-water mark, and once the badge
+/// has decayed to it, the next `store` takes it to `DEFAULT_TTL_BUMP`.
+#[test]
+fn store_extends_the_badge_with_the_shared_ttl_policy() {
+    let s = setup();
+    s.client.record_resolution(&s.arbitrator, &1, &true);
+    let key = badges::DataKey::Badge(s.arbitrator.clone());
+    let fresh = persistent_ttl(&s, &key);
+    assert!(
+        fresh > DEFAULT_TTL_LOW_WATER,
+        "a new badge ({fresh}) starts above the low-water mark, so the write does not bump it"
+    );
+
+    decay_to_low_water(&s, &key);
+    s.client.record_resolution(&s.arbitrator, &2, &true);
+    assert_eq!(persistent_ttl(&s, &key), DEFAULT_TTL_BUMP);
+}
+
+/// `mark_dispute` applies the same policy to the dispute tombstone: it is
+/// created with the same TTL as the badge written alongside it, and a mark of
+/// a tombstone at the low-water mark takes it to `DEFAULT_TTL_BUMP`.
+#[test]
+fn mark_dispute_extends_the_tombstone_with_the_shared_ttl_policy() {
+    let s = setup();
+    s.client.record_resolution(&s.arbitrator, &7, &true);
+    let tombstone = badges::DataKey::ResolutionDispute(7);
+    assert_eq!(
+        persistent_ttl(&s, &tombstone),
+        persistent_ttl(&s, &badges::DataKey::Badge(s.arbitrator.clone())),
+        "the tombstone and the badge are written under one policy"
+    );
+
+    // The entry point refuses a replayed id, so the second mark goes
+    // through the store function itself, as the contract would run it.
+    decay_to_low_water(&s, &tombstone);
+    s.env.as_contract(&s.client.address, || {
+        badges::mark_dispute(&s.env, 7, &s.arbitrator)
+    });
+    assert_eq!(persistent_ttl(&s, &tombstone), DEFAULT_TTL_BUMP);
 }
