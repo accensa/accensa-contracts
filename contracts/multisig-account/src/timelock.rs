@@ -36,8 +36,8 @@ pub struct QueuedTransaction {
     pub approvers: Vec<Address>,
 }
 
-/// Default timelock delay in ledger sequences (48 hours at ~5s/ledger ≈ 345600 ledgers).
-pub const DEFAULT_TIMELOCK_DELAY: u32 = 345600;
+/// Default timelock delay in ledger sequences (172_800s / 5s = 34_560 ledgers, i.e. 48 hours).
+pub const DEFAULT_TIMELOCK_DELAY: u32 = 34_560;
 
 /// Queue a high-risk transaction for delayed execution.
 ///
@@ -130,12 +130,12 @@ pub fn execute_queued_transaction(env: &Env, queue_id: u64) -> Result<(), Error>
 /// Cancel a queued transaction during the delay window.
 ///
 /// Only the transaction's guardian or a registered signer can cancel.
-/// Returns `Err(Error::TimelockNotExpired)` if the timelock has already elapsed.
+/// Returns `Err(Error::TimelockExpired)` if the timelock has already elapsed.
 pub fn cancel_queued_transaction(env: &Env, queue_id: u64, caller: &Address) -> Result<(), Error> {
     let queued = get_queued_transaction(env, queue_id)?;
 
     if env.ledger().sequence() >= queued.execution_ledger {
-        return Err(Error::TimelockNotExpired);
+        return Err(Error::TimelockExpired);
     }
 
     let is_signer = env
@@ -300,7 +300,30 @@ mod tests {
             .with_mut(|l| l.sequence_number += DEFAULT_TIMELOCK_DELAY + 1);
 
         env.as_contract(&id, || {
-            assert!(cancel_queued_transaction(&env, queue_id, &guardian).is_err());
+            assert_eq!(
+                cancel_queued_transaction(&env, queue_id, &guardian),
+                Err(Error::TimelockExpired)
+            );
+        });
+    }
+
+    #[test]
+    fn test_default_timelock_delay_is_48_hours() {
+        assert_eq!(DEFAULT_TIMELOCK_DELAY, 34_560);
+
+        let (env, id, _) = setup();
+        let guardian = Address::generate(&env);
+
+        env.as_contract(&id, || {
+            let queue_id = queue_transaction(
+                &env,
+                hash(&env),
+                DEFAULT_TIMELOCK_DELAY,
+                1,
+                guardian.clone(),
+            );
+            let queued = get_queued_transaction(&env, queue_id).unwrap();
+            assert_eq!(queued.execution_ledger, DEFAULT_TIMELOCK_DELAY);
         });
     }
 
