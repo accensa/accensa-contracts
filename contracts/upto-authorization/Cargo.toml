@@ -14,6 +14,7 @@ crate-type = ["cdylib", "rlib"]
 budget-assert = ["dep:budget_macros"]
 
 [dependencies]
+accensa-common = { workspace = true }
 soroban-sdk = { workspace = true }
 budget_macros = { git = "https://github.com/Tollcraft/soroban-budget-assert.git", branch = "main", package = "budget-macros", optional = true }
 

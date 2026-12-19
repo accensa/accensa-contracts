@@ -6,8 +6,8 @@
 //!
 //! # How it counts
 //!
-//! The factory already tracks every vault it minted in its `KEY_VAULTS` list
-//! (see [`RefundVaultFactory::get_vaults`]). TVL is the sum of the `asset`
+//! The factory already tracks every vault it minted in its index-keyed
+//! registry (see [`RefundVaultFactory::get_vaults`]). TVL is the sum of the `asset`
 //! balance of each tracked vault, read straight from the SEP-41 token
 //! contract — the vault's own bookkeeping is never trusted, so the figure is
 //! the same one a token explorer would report.
@@ -22,16 +22,18 @@
 
 use soroban_sdk::{contractimpl, token, Address, Env};
 
-use crate::{RefundVaultFactory, RefundVaultFactoryArgs, RefundVaultFactoryClient};
+use crate::{
+    vault_count, DataKey, RefundVaultFactory, RefundVaultFactoryArgs, RefundVaultFactoryClient,
+};
 
 #[contractimpl]
 impl RefundVaultFactory {
     /// Read-only: the total `asset` balance locked across every vault this
     /// factory has deployed.
     ///
-    /// Sums [`soroban_sdk::token::Client::balance`] over
-    /// [`RefundVaultFactory::get_vaults`], so the result is exactly the value
-    /// those vaults custody on-chain at the queried ledger. Returns `0` when
+    /// Sums [`soroban_sdk::token::Client::balance`] over every index-keyed
+    /// vault entry, so the result is exactly the value those vaults custody
+    /// on-chain at the queried ledger. Returns `0` when
     /// the factory has deployed no vaults, or when none of them hold `asset`.
     ///
     /// The addition is saturating: an (unreachable in practice) total above
@@ -40,8 +42,15 @@ impl RefundVaultFactory {
     pub fn get_tvl(env: Env, asset: Address) -> i128 {
         let token = token::Client::new(&env, &asset);
         let mut total: i128 = 0;
-        for vault in Self::get_vaults(env.clone()).iter() {
-            total = total.saturating_add(token.balance(&vault));
+        let count = vault_count(&env);
+        for index in 0..count {
+            if let Some(vault) = env
+                .storage()
+                .persistent()
+                .get::<_, Address>(&DataKey::Vault(index))
+            {
+                total = total.saturating_add(token.balance(&vault));
+            }
         }
         total
     }

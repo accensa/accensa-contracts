@@ -9,6 +9,14 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
+- **`treasury` (issue #1060):** `execute_buyback` and `claim_vested` now hold `accensa_common::reentrancy::ReentrancyGuard`, so a re-entrant DEX router or token is rejected with `Error::ReentrancyBlocked`.
+
+- **`common` (issue #1061):** Add `modules::stream()` and `modules::policy()` short symbols to the standard event schema.
+
+- **`upto-authorization` (issue #1062):** `max_settleable` now delegates tolerance calculation to `accensa_common::math::apply_fee_bps` while keeping overflow-safe rounding.
+
+- **`refund-vault-factory` (issue #1063):** Replace the monolithic vault vector with `VaultCount` and `DataKey::Vault(index)` storage, add `get_vaults_paginated`, and update `get_tvl` to read indexed entries.
+
 - **`common`, `refund-vault-factory`, `cross-chain`, CI (issues #1048, #1049, #1050, #1051):** add checked fee extraction (`extract_fee` now uses `apply_fee_bps` and returns `Result<i128, Error>` with `Error::MathOverflow`), add shared `extend_persistent_ttl` / `extend_persistent_ttl_default` helpers, cover `treasury` and `cross_chain` in the WASM size budget gate, and cancel superseded non-main CI runs with workflow-level concurrency. `cross-chain` now builds as the `cross_chain` cdylib.
 
 - **`cross-chain` (issue #1056):** `execute_withdrawal_to_evm` now publishes outbound bridge events with the canonical `(PROTOCOL, BRIDGE_TOPIC, WITHDRAW_ACTION)` topic tuple so indexers filtering on the root protocol topic receive them.
