@@ -5,7 +5,9 @@
 //! value (issue #98). Indexers and frontends can therefore map one code space
 //! across all contracts instead of maintaining per-contract tables.
 //!
-//! Values `4..=18` match the codes historically returned by `RefundVault`.
+//! Values `4..=18` are the block historically returned by `RefundVault`:
+//! `4..=9` and `12..=18` are occupied, while `10` and `11` were retired and
+//! stay unused. A retired value is never reused for a new variant.
 //! The codes that used to collide between the two contracts
 //! (`AlreadyInitialized`, `NotInitialized`, `Unauthorized`) keep their original
 //! values, while the `ReceiptAnchor`-only codes (`BatchNotFound`,
