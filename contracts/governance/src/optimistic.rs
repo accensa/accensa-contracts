@@ -549,6 +549,25 @@ mod tests {
     }
 
     #[test]
+    fn optimistic_deadline_at_high_sequence() {
+        let h = setup();
+        let (target, function, args) = set_value_call(&h.env, &h.target, 7);
+
+        // Submit near the ceiling of the ledger sequence range. The deadline
+        // saturates at u32::MAX instead of wrapping behind the current ledger.
+        let high = u32::MAX - OPTIMISTIC_CHALLENGE_WINDOW + 1;
+        h.env.ledger().set_sequence_number(high);
+        let id = h.gov.optimistic_submit(&h.m1, &target, &function, &args);
+
+        // The deadline saturates at u32::MAX when the ledger is near the max,
+        // keeping the challenge window open (no wrap-around).
+        assert_eq!(
+            h.gov.get_optimistic_proposal(&id).challenge_deadline_ledger,
+            u32::MAX
+        );
+    }
+
+    #[test]
     fn veto_at_deadline_ledger_persists_marker_and_blocks_duplicate() {
         let h = setup();
         let (target, function, args) = set_value_call(&h.env, &h.target, 7);
