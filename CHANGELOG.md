@@ -9,6 +9,14 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
+- **`treasury` (issue #1060):** `execute_buyback` and `claim_vested` now hold `accensa_common::reentrancy::ReentrancyGuard`, so a re-entrant DEX router or token is rejected with `Error::ReentrancyBlocked`.
+
+- **`common` (issue #1061):** Add `modules::stream()` and `modules::policy()` short symbols to the standard event schema.
+
+- **`upto-authorization` (issue #1062):** `max_settleable` now delegates tolerance calculation to `accensa_common::math::apply_fee_bps` while keeping overflow-safe rounding.
+
+- **`refund-vault-factory` (issue #1063):** Replace the monolithic vault vector with `VaultCount` and `DataKey::Vault(index)` storage, add `get_vaults_paginated`, and update `get_tvl` to read indexed entries.
+
 - **`cross-chain` (issue #1056):** `execute_withdrawal_to_evm` now publishes outbound bridge events with the canonical `(PROTOCOL, BRIDGE_TOPIC, WITHDRAW_ACTION)` topic tuple so indexers filtering on the root protocol topic receive them.
 
 - **Breaking (`governance`, issue #1057):** Deposits, `get_member_deposit`, `get_total_deposits`, `get_quarantined`, and `RagequitEvent.deposit_burned` now use `i128` instead of `u64`, so token amounts keep full Soroban precision. The constructor rejects negative deposits with `Error::InvalidAmount` (code 36), and quadratic voting uses the new `isqrt_i128` helper.
