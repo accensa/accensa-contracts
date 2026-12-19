@@ -243,6 +243,6 @@ mod tests {
 
         client.seed_persistent(&key);
         // Must not panic: low_water is clamped down to bump_to.
-        client.bump_persistent_custom(&key, 1_000, 500);
+        client.bump_persistent_custom(&key, &1_000, &500);
     }
 }
