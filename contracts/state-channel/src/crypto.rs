@@ -39,8 +39,8 @@ use soroban_sdk::{Bytes, BytesN, Env};
 ///
 /// # Errors
 ///
-/// - [`Error::InvalidSignature`] when `signers` and `signatures` differ in
-///   length. Nothing is verified in that case.
+/// - [`Error::InvalidSignature`] when `signers` is empty or `signers` and
+///   `signatures` differ in length. Nothing is verified in that case.
 ///
 /// An individual invalid signature traps inside `ed25519_verify` (see the
 /// module docs) and aborts the invocation rather than returning `Err`.
@@ -50,7 +50,7 @@ pub(crate) fn verify_signatures(
     signers: &[BytesN<32>],
     signatures: &[BytesN<64>],
 ) -> Result<(), Error> {
-    if signers.len() != signatures.len() {
+    if signers.is_empty() || signers.len() != signatures.len() {
         return Err(Error::InvalidSignature);
     }
 

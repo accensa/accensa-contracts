@@ -111,8 +111,6 @@ fn closed_at(record: &RefundRecord, window: u32) -> u32 {
 /// - `InsufficientFloat`: the vault balance cannot cover the residual.
 /// - Errors returned by the reentrancy guard.
 pub(crate) fn sweep_dust(env: &Env, payment_ref: BytesN<32>) -> Result<i128, Error> {
-    accensa_common::reentrancy::ReentrancyGuard::acquire(env)?;
-
     if env
         .storage()
         .instance()
@@ -162,7 +160,9 @@ pub(crate) fn sweep_dust(env: &Env, payment_ref: BytesN<32>) -> Result<i128, Err
         if token_client.balance(&env.current_contract_address()) < residual {
             return Err(Error::InsufficientFloat);
         }
+        accensa_common::reentrancy::ReentrancyGuard::acquire(env)?;
         token_client.transfer(&env.current_contract_address(), &treasury, &residual);
+        accensa_common::reentrancy::ReentrancyGuard::release(env);
     }
 
     env.storage().persistent().remove(&key);
@@ -174,6 +174,5 @@ pub(crate) fn sweep_dust(env: &Env, payment_ref: BytesN<32>) -> Result<i128, Err
     }
     .publish(env);
 
-    accensa_common::reentrancy::ReentrancyGuard::release(env);
     Ok(residual)
 }
