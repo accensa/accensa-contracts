@@ -147,7 +147,15 @@ pub(crate) fn submit(
         + 1;
     env.storage().instance().set(&DataKey::OptimisticCount, &id);
 
-    let deadline = env.ledger().sequence() + OPTIMISTIC_CHALLENGE_WINDOW;
+    // Saturating so a submission near u32::MAX cannot wrap the deadline behind
+    // the current ledger, which would close the challenge window immediately.
+    // A deadline pinned at u32::MAX means the window runs to the end of the
+    // ledger range: vetoes stay possible until the ledger sequence reaches the
+    // ceiling, i.e. the proposal can always be stopped.
+    let deadline = env
+        .ledger()
+        .sequence()
+        .saturating_add(OPTIMISTIC_CHALLENGE_WINDOW);
     let proposal = OptimisticProposal {
         proposer: proposer.clone(),
         target: target.clone(),
