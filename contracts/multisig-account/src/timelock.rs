@@ -309,10 +309,9 @@ mod tests {
 
     #[test]
     fn test_default_timelock_delay_is_48_hours() {
-        assert_eq!(DEFAULT_TIMELOCK_DELAY, 34_560);
-
         let (env, id, _) = setup();
         let guardian = Address::generate(&env);
+        env.ledger().with_mut(|l| l.sequence_number = 100);
 
         env.as_contract(&id, || {
             let queue_id = queue_transaction(
@@ -323,7 +322,8 @@ mod tests {
                 guardian.clone(),
             );
             let queued = get_queued_transaction(&env, queue_id).unwrap();
-            assert_eq!(queued.execution_ledger, DEFAULT_TIMELOCK_DELAY);
+            let expected = 100 + 34_560;
+            assert_eq!(queued.execution_ledger, expected);
         });
     }
 

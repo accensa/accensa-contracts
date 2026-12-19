@@ -657,12 +657,10 @@ mod verify_ed25519_tests {
 #[test]
 fn default_timelock_delay_matches_48_hours() {
     use crate::timelock::{
-        cancel_queued_transaction, execute_queued_transaction, queue_transaction,
-        DEFAULT_TIMELOCK_DELAY,
+        cancel_queued_transaction, execute_queued_transaction, get_queued_transaction,
+        queue_transaction, DEFAULT_TIMELOCK_DELAY,
     };
     use soroban_sdk::testutils::Ledger as _;
-
-    assert_eq!(DEFAULT_TIMELOCK_DELAY, 34_560);
 
     let t = setup();
     t.env.mock_all_auths();
@@ -676,6 +674,12 @@ fn default_timelock_delay_matches_48_hours() {
             guardian.clone(),
         )
     });
+    let execution_ledger = t.env.as_contract(&t.account, || {
+        get_queued_transaction(&t.env, queue_id)
+            .unwrap()
+            .execution_ledger
+    });
+    assert_eq!(execution_ledger, 34_560);
 
     t.env
         .ledger()
