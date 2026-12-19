@@ -113,6 +113,8 @@ pub enum DataKey {
     UserDistribution(Address),
     /// Total number of vesting schedules created.
     ScheduleCount,
+    /// Sum of all unclaimed vesting allocations committed by schedules.
+    TotalVestingAllocated,
 }
 
 /// Errors returned by [`Treasury`].
@@ -207,6 +209,9 @@ pub enum Error {
     /// The caller has no settled yield and nothing has accrued against their
     /// current stake, so a claim would pay nothing (issue #523).
     NoYieldToClaim = 36,
+    /// A new vesting schedule would commit more tokens than the treasury
+    /// currently holds in its liquid float.
+    InsufficientFloat = 37,
 }
 
 /// Emitted when the admin registers a beneficiary's allocation.
@@ -266,7 +271,10 @@ impl Treasury {
     /// - [`Error::NotInitialized`] before initialization;
     /// - [`Error::InvalidSchedule`] for a non-positive total, a zero duration,
     ///   or a cliff longer than the window;
-    /// - [`Error::ScheduleAlreadyExists`] if the beneficiary already has one.
+    /// - [`Error::ScheduleAlreadyExists`] if the beneficiary already has one;
+    /// - [`Error::InsufficientFloat`] if the schedule would commit more tokens
+    ///   than the treasury's uncommitted balance;
+    /// - [`Error::MathOverflow`] if the aggregate allocation overflows.
     pub fn add_schedule(
         env: Env,
         beneficiary: Address,
@@ -298,8 +306,28 @@ impl Treasury {
         if env.storage().persistent().has(&key) {
             return Err(Error::ScheduleAlreadyExists);
         }
+
+        let allocated: i128 = env
+            .storage()
+            .instance()
+            .get(&DataKey::TotalVestingAllocated)
+            .unwrap_or(0);
+        let committed = allocated.checked_add(total).ok_or(Error::MathOverflow)?;
+        let token_addr: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Token)
+            .ok_or(Error::NotInitialized)?;
+        let token_client = token::Client::new(&env, &token_addr);
+        if token_client.balance(&env.current_contract_address()) < committed {
+            return Err(Error::InsufficientFloat);
+        }
+
         env.storage().persistent().set(&key, &schedule);
         bump_ttl(&env, &key);
+        env.storage()
+            .instance()
+            .set(&DataKey::TotalVestingAllocated, &committed);
 
         let count: u32 = env
             .storage()
@@ -328,6 +356,14 @@ impl Treasury {
         env.storage()
             .instance()
             .get(&DataKey::ScheduleCount)
+            .unwrap_or(0)
+    }
+
+    /// Read-only: total unclaimed tokens committed to vesting schedules.
+    pub fn get_total_vesting_allocated(env: Env) -> i128 {
+        env.storage()
+            .instance()
+            .get(&DataKey::TotalVestingAllocated)
             .unwrap_or(0)
     }
 
@@ -800,6 +836,16 @@ fn claim_vested_inner(env: &Env, beneficiary: Address) -> Result<i128, Error> {
         .ok_or(Error::MathOverflow)?;
     env.storage().persistent().set(&key, &schedule);
     bump_ttl(env, &key);
+
+    let allocated: i128 = env
+        .storage()
+        .instance()
+        .get(&DataKey::TotalVestingAllocated)
+        .unwrap_or(0);
+    env.storage().instance().set(
+        &DataKey::TotalVestingAllocated,
+        &allocated.saturating_sub(amount),
+    );
 
     let token_addr: Address = env
         .storage()

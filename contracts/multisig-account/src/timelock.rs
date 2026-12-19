@@ -10,11 +10,21 @@
 //! only counts toward `required_approvals` while it is younger than
 //! [`ttl::APPROVAL_TTL_SECONDS`] (14 days, issue #449). See [`crate::ttl`].
 
-use soroban_sdk::{contracttype, Address, BytesN, Env, Vec};
+use soroban_sdk::{contractevent, contracttype, Address, BytesN, Env, Vec};
 
 use crate::ttl;
 use crate::DataKey;
 use crate::Error;
+
+/// Emitted when an abandoned, unexecutable queue entry is removed.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct QueuePrunedEvent {
+    #[topic]
+    pub queue_id: u64,
+    /// Registered signer or per-transaction guardian that pruned the entry.
+    pub caller: Address,
+}
 
 /// A queued transaction awaiting timelock execution.
 #[contracttype]
@@ -150,6 +160,54 @@ pub fn cancel_queued_transaction(env: &Env, queue_id: u64, caller: &Address) -> 
     env.storage()
         .persistent()
         .remove(&DataKey::QueuedTransaction(queue_id));
+    Ok(())
+}
+
+/// Prune an abandoned queued transaction whose execution window has passed
+/// without enough approvals to execute it.
+///
+/// Only the transaction's guardian or a registered signer can prune. The
+/// entry is removed only once `now >= execution_ledger` and the approval
+/// quorum was never met, reclaiming the persistent storage rent stranded by a
+/// transaction that can neither execute nor be cancelled.
+///
+/// Returns `Err(Error::ProposalNotFound)` if the queue ID does not exist.
+/// Returns `Err(Error::Unauthorized)` if `caller` is neither the guardian nor
+/// a registered signer.
+/// Returns `Err(Error::TimelockNotExpired)` if the execution window has not
+/// elapsed yet.
+/// Returns `Err(Error::QueueNotPrunable)` if the entry has enough approvals to
+/// execute and therefore must not be pruned.
+pub fn prune_expired_queue(env: &Env, queue_id: u64, caller: &Address) -> Result<(), Error> {
+    let queued = get_queued_transaction(env, queue_id)?;
+
+    let is_signer = env
+        .storage()
+        .persistent()
+        .has(&DataKey::Signer(caller.clone()));
+    if *caller != queued.guardian && !is_signer {
+        return Err(Error::Unauthorized);
+    }
+
+    if env.ledger().sequence() < queued.execution_ledger {
+        return Err(Error::TimelockNotExpired);
+    }
+
+    if queued.approval_count >= queued.required_approvals {
+        return Err(Error::QueueNotPrunable);
+    }
+
+    ttl::clear_approvals(env, queue_id, &queued.approvers);
+    env.storage()
+        .persistent()
+        .remove(&DataKey::QueuedTransaction(queue_id));
+
+    QueuePrunedEvent {
+        queue_id,
+        caller: caller.clone(),
+    }
+    .publish(env);
+
     Ok(())
 }
 

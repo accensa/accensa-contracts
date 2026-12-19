@@ -43,4 +43,6 @@ pub enum Error {
     DuplicateSignerAddition = 16,
     SignerAddRemoveConflict = 17,
     ZeroSignerAddress = 18,
+    /// The queue entry has enough approvals to execute and cannot be pruned.
+    QueueNotPrunable = 19,
 }
