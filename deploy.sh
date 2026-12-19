@@ -20,6 +20,19 @@ OUT_DIR="deployments"
 # Helpers
 # ---------------------------------------------------------------------------
 
+# Abort the deploy if no SHA-256 tool is available at all. Called once before
+# the build so a run can never reach the point where artifact hashes are
+# recorded (and, on pubnet, shown for operator approval) with the "unknown"
+# placeholder standing in for a real digest (#1133). We do not silently fall
+# back to a different hash algorithm: the recorded digest must be SHA-256.
+require_hash_tool() {
+  if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
+    echo "❌ FAIL: cannot compute artifact SHA-256 — neither 'sha256sum' nor 'shasum' is on PATH." >&2
+    echo "        Install GNU coreutils (provides sha256sum) or Perl's shasum, then re-run." >&2
+    exit 1
+  fi
+}
+
 # Compute SHA-256 of a file in a portable way (Linux sha256sum / macOS shasum).
 sha256_of() {
   local file="$1"
@@ -255,6 +268,9 @@ fi
 # ---------------------------------------------------------------------------
 # Build
 # ---------------------------------------------------------------------------
+# Fail fast, before spending time on the build, if we would not be able to
+# compute the artifact hashes afterwards (#1133).
+require_hash_tool
 echo "🚀 Building contracts..."
 stellar contract build
 
