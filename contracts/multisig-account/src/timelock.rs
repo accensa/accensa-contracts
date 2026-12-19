@@ -36,8 +36,12 @@ pub struct QueuedTransaction {
     pub approvers: Vec<Address>,
 }
 
-/// Default timelock delay in ledger sequences (48 hours at ~5s/ledger ≈ 345600 ledgers).
-pub const DEFAULT_TIMELOCK_DELAY: u32 = 345600;
+/// Default timelock delay in ledger sequences (48 hours at ~5s/ledger ≈ 34_560 ledgers).
+///
+/// A queued entry already in flight when this constant changes keeps its
+/// originally computed `execution_ledger`; only newly queued entries use the
+/// new delay.
+pub const DEFAULT_TIMELOCK_DELAY: u32 = 34_560;
 
 /// Queue a high-risk transaction for delayed execution.
 ///

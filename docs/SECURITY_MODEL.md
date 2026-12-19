@@ -132,7 +132,7 @@ administrative operations (`contracts/multisig-account/src/timelock.rs`):
   guardian, and an `execution_ledger` set to the current ledger plus the
   requested delay. The transaction stays queued until it is executed or
   cancelled.
-- **48-hour delay bound.** `DEFAULT_TIMELOCK_DELAY` is `345600` ledgers, about
+- **48-hour delay bound.** `DEFAULT_TIMELOCK_DELAY` is `34_560` ledgers, about
   48 hours at 5 seconds per ledger. Execution before `execution_ledger` fails
   with `Error::TimelockNotExpired`. Callers choose the delay when queueing, so
   a shorter delay is possible only for an explicitly configured low-risk
