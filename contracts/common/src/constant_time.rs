@@ -13,6 +13,37 @@
 //! [`core::hint::black_box`] stops the optimizer from rediscovering the
 //! short-circuit and undoing the mitigation.
 //!
+//! # Length timing bounds (issue #1070)
+//!
+//! `constant_time_eq` hides *byte values*, not *lengths*. Its work has three
+//! parts:
+//!
+//! 1. the common-prefix loop runs `min(a.len(), b.len())` iterations;
+//! 2. the tail loop over `a` runs `a.len() - min(a.len(), b.len())` iterations;
+//! 3. the tail loop over `b` runs `b.len() - min(a.len(), b.len())` iterations.
+//!
+//! The total number of byte operations is therefore
+//! `a.len() + b.len() - min(a.len(), b.len()) = max(a.len(), b.len())`.
+//! Execution time and Soroban host gas are linear in that total. They depend
+//! on the two lengths only, never on the byte values, so equal-length inputs
+//! take the same time whether they match or differ. The prefix loop is bounded
+//! by `min(a.len(), b.len())`: two pairs with different lengths do different
+//! work, and gas consumption reveals those lengths.
+//!
+//! If either operand's length is secret, that length leaks. Callers must
+//! normalize secret-length inputs to a fixed width before comparing:
+//!
+//! - hash variable-length data to a fixed 32-byte SHA-256 digest first;
+//! - or pad shorter inputs to an agreed width and bind the original length
+//!   (for example with a length prefix);
+//! - or reject any input whose length is not the expected constant.
+//!
+//! For fixed-width values such as 32-byte SHA-256 digests or 32-byte hash
+//! locks, both operands already have the same length, so the comparison time
+//! is identical for every input. The active call site (`htlc.rs`) compares
+//! 32-byte values. See `docs/CONSTANT_TIME_AUDIT.md` for the full
+//! comparison-site audit.
+//!
 //! # Scope
 //!
 //! This is a best-effort software mitigation for the guest, not a hardware
@@ -21,17 +52,17 @@
 //! contract's control. Use it for the comparisons where a byte-level prefix
 //! leak is the threat — MACs, bearer tokens, commitment/digest equality — and
 //! keep the surrounding interface from branching on the result where possible.
+//! Always check the length bound above: this helper does not make a
+//! variable-length secret comparison safe on its own.
 //!
 //! # Active Call Sites
 //!
 //! - `contracts/state-channel/src/htlc.rs`: Verifies HTLC preimages against
 //!   hash locks in constant time to prevent timing leakage on secret-derived
-//!   preimage bytes.
+//!   preimage bytes. Both operands are 32-byte values.
 //!
 //! Note: other audited comparison sites compare purely public data and
-//! intentionally use standard equality: the guardian-address check in
-//! `contracts/cross-chain/src/wormhole.rs` and the Merkle-root check in
-//! `contracts/receipt-shard/src/lib.rs`.
+//! intentionally use standard equality. See `docs/CONSTANT_TIME_AUDIT.md`.
 
 use core::hint::black_box;
 
@@ -43,6 +74,15 @@ use core::hint::black_box;
 /// with `|=`, and the accumulator is tested exactly once at the end. A length
 /// difference is folded in as a non-zero seed before the loop, so it too is
 /// detected without a conditional early exit.
+///
+/// # Timing
+///
+/// The run time is linear in `max(a.len(), b.len())` and independent of the
+/// byte values. The comparison does not hide the lengths: a secret-length
+/// operand leaks its length through time and gas. Normalize operands to a
+/// fixed width (for example a 32-byte SHA-256 digest) before using this
+/// function on secret-derived data. See the module documentation for the full
+/// length timing bounds and `docs/CONSTANT_TIME_AUDIT.md` for the audit.
 ///
 /// # Examples
 ///
