@@ -10,7 +10,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "accensa-cross-chain"
+name = "cross-chain"
 version = "0.1.0"
 dependencies = [
  "accensa-common",
