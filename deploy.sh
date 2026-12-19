@@ -24,19 +24,30 @@ OUT_DIR="deployments"
 # ---------------------------------------------------------------------------
 
 # Compute SHA-256 of a file in a portable way (Linux sha256sum / macOS shasum).
+# Prints the 64-character hex digest and nothing else. When there is no file,
+# no hash tool, or the tool's output is not a digest, it prints nothing, says
+# why on stderr and returns 1: there is no placeholder value a caller could
+# mistake for a hash. What a missing hash means is the caller's decision.
 sha256_of() {
-  local file="$1"
+  local file="$1" digest
   if [ ! -f "$file" ]; then
-    echo "unknown"
-    return 0
+    echo "sha256_of: no such file: $file" >&2
+    return 1
   fi
   if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$file" | awk '{print $1}'
+    digest=$(sha256sum "$file") || return 1
   elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$file" | awk '{print $1}'
+    digest=$(shasum -a 256 "$file") || return 1
   else
-    echo "unknown"
+    echo "sha256_of: neither sha256sum nor shasum is on PATH" >&2
+    return 1
   fi
+  digest="${digest%% *}"
+  if [[ ! "$digest" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "sha256_of: unexpected output from the hash tool for $file" >&2
+    return 1
+  fi
+  printf '%s\n' "$digest"
 }
 
 is_checksum_valid_contract_id() {
@@ -187,16 +198,34 @@ validate_pubnet_artifacts() {
     errors=$((errors + 1))
   fi
 
-  if [[ ! "$ANCHOR_HASH" =~ ^[0-9a-f]{64}$ ]] || [ "$ANCHOR_HASH" = "unknown" ]; then
+  if [[ ! "$ANCHOR_HASH" =~ ^[0-9a-f]{64}$ ]]; then
     echo "❌ FAIL: ReceiptAnchor artifact hash is unknown or invalid." >&2
     errors=$((errors + 1))
   fi
-  if [[ ! "$VAULT_HASH" =~ ^[0-9a-f]{64}$ ]] || [ "$VAULT_HASH" = "unknown" ]; then
+  if [[ ! "$VAULT_HASH" =~ ^[0-9a-f]{64}$ ]]; then
     echo "❌ FAIL: RefundVault artifact hash is unknown or invalid." >&2
     errors=$((errors + 1))
   fi
 
   [ "$errors" -gt 0 ] && return 1
+  return 0
+}
+
+# Hash both artifacts into ANCHOR_HASH / VAULT_HASH. Every network deploys
+# through this, not only pubnet: a contract whose hash cannot be computed is
+# not deployed, so the recorded deployments/<network>.env never carries a
+# value that is not the digest of what was uploaded.
+compute_artifact_hashes() {
+  ANCHOR_HASH=""
+  VAULT_HASH=""
+  if ! ANCHOR_HASH=$(sha256_of "$ANCHOR_WASM"); then
+    echo "❌ FAIL: cannot compute the SHA-256 of $ANCHOR_WASM." >&2
+    return 1
+  fi
+  if ! VAULT_HASH=$(sha256_of "$VAULT_WASM"); then
+    echo "❌ FAIL: cannot compute the SHA-256 of $VAULT_WASM." >&2
+    return 1
+  fi
   return 0
 }
 
@@ -309,8 +338,10 @@ stellar contract build
 ANCHOR_WASM="target/wasm32v1-none/release/receipt_anchor.wasm"
 VAULT_WASM="target/wasm32v1-none/release/refund_vault.wasm"
 
-ANCHOR_HASH=$(sha256_of "$ANCHOR_WASM")
-VAULT_HASH=$(sha256_of "$VAULT_WASM")
+if ! compute_artifact_hashes; then
+  echo "❌ Artifact hashing failed. Aborting before any deploy command." >&2
+  exit 1
+fi
 
 ANCHOR_VERSION=$(grep -m 1 "^version" contracts/receipt-anchor/Cargo.toml | cut -d '"' -f 2)
 VAULT_VERSION=$(grep -m 1 "^version" contracts/refund-vault/Cargo.toml | cut -d '"' -f 2)
