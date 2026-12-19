@@ -5,9 +5,9 @@ extern crate std;
 use super::*;
 use proptest::prelude::*;
 use soroban_sdk::{
-    testutils::{storage::Instance as _, Address as _, AuthorizedFunction, Ledger},
+    testutils::{storage::Instance as _, Address as _, AuthorizedFunction, Events as _, Ledger},
     token::{StellarAssetClient, TokenClient},
-    Address, Env, IntoVal, Symbol,
+    Address, Env, Event, IntoVal, Symbol,
 };
 
 const BUYER_FUNDS: i128 = 1_000_000;
@@ -240,6 +240,43 @@ fn claim_at_stop_ledger_closes_stream() {
     assert_eq!(s.token.balance(&s.merchant), DEPOSIT);
     assert_eq!(s.client.get_stream(&id), None);
     assert_eq!(s.token.balance(&s.vault), 0);
+    assert_eq!(
+        s.client.try_claim_stream(&id),
+        Err(Ok(Error::StreamNotFound))
+    );
+}
+
+#[test]
+fn claim_closes_fully_claimed_stream_at_stop_ledger_with_zero_remainder() {
+    let s = setup();
+    let id = open(&s);
+
+    // Simulate a fully claimed record that was left in storage until the
+    // stop ledger: the remaining payout is zero, but the stream must close.
+    at(&s, STOP);
+    s.env.as_contract(&s.vault, || {
+        let key = DataKey::Stream(id);
+        let mut stream: DisbursementStream = s.env.storage().persistent().get(&key).unwrap();
+        stream.claimed = stream.deposit;
+        s.env.storage().persistent().set(&key, &stream);
+    });
+
+    let merchant_before = s.token.balance(&s.merchant);
+    let paid = s.client.claim_stream(&id);
+    let events = s.env.events().all().filter_by_contract(&s.vault);
+    assert_eq!(paid, 0);
+    assert_eq!(s.client.get_stream(&id), None);
+    assert_eq!(s.token.balance(&s.merchant), merchant_before);
+
+    assert_eq!(events.events().len(), 1);
+    let expected = StreamClaimedEvent {
+        stream_id: id,
+        amount: 0,
+        total_claimed: DEPOSIT,
+        closed: true,
+    };
+    assert_eq!(&events.events()[0], &expected.to_xdr(&s.env, &s.vault));
+
     assert_eq!(
         s.client.try_claim_stream(&id),
         Err(Ok(Error::StreamNotFound))
@@ -569,7 +606,6 @@ proptest! {
 
 mod lifecycle_events {
     use super::*;
-    use soroban_sdk::{testutils::Events as _, Event};
 
     /// Walks a stream through create, partial claim, pause, resume and cancel,
     /// asserting each emitted event's exact XDR form after every call using the

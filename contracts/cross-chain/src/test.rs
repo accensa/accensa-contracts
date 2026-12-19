@@ -2,6 +2,7 @@
 
 extern crate std;
 
+use accensa_common::events::PROTOCOL;
 use accensa_common::Error;
 use soroban_sdk::{
     testutils::{Address as _, Events, Ledger, MockAuth, MockAuthInvoke},
@@ -60,7 +61,7 @@ fn test_withdraw_to_evm_burns_asset_and_emits_event() {
             &env,
             (
                 contract_id.clone(),
-                (BRIDGE_TOPIC, WITHDRAW_ACTION, 1u64).into_val(&env),
+                (PROTOCOL, BRIDGE_TOPIC, WITHDRAW_ACTION).into_val(&env),
                 expected_payload.into_val(&env)
             )
         ]
@@ -97,7 +98,7 @@ fn test_withdraw_to_evm_burns_asset_and_emits_event() {
             &env,
             (
                 contract_id,
-                (BRIDGE_TOPIC, WITHDRAW_ACTION, 2u64).into_val(&env),
+                (PROTOCOL, BRIDGE_TOPIC, WITHDRAW_ACTION).into_val(&env),
                 expected_payload2.into_val(&env)
             )
         ]

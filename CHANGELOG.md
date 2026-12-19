@@ -9,6 +9,14 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
+- **`cross-chain` (issue #1056):** `execute_withdrawal_to_evm` now publishes outbound bridge events with the canonical `(PROTOCOL, BRIDGE_TOPIC, WITHDRAW_ACTION)` topic tuple so indexers filtering on the root protocol topic receive them.
+
+- **Breaking (`governance`, issue #1057):** Deposits, `get_member_deposit`, `get_total_deposits`, `get_quarantined`, and `RagequitEvent.deposit_burned` now use `i128` instead of `u64`, so token amounts keep full Soroban precision. The constructor rejects negative deposits with `Error::InvalidAmount` (code 36), and quadratic voting uses the new `isqrt_i128` helper.
+
+- **`receipt-anchor` (issue #1058):** `verify_batch_zk_proof` now rejects all-zero `proof.b`, `proof.c`, and `state_root` values in addition to all-zero `proof.a`.
+
+- **`stream-vault` (issue #1059):** `claim_stream` now closes and removes a fully claimed stream once `now >= stop_ledger`, emitting `StreamClaimedEvent` with `amount: 0` and `closed: true` instead of returning `NothingToWithdraw`.
+
 - **State channel (#1196):** Store each watchtower bounty in persistent storage, one entry per channel, instead of the instance entry every call loads. Bounties set before upgrading are not carried over; set them again.
 
 - **Breaking (oracle, #1195):** `initialize` now requires the admin's authorization. Deployments must sign as the admin, and should initialize in the same transaction as the deployment.

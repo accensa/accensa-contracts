@@ -5,6 +5,7 @@
 //! emits a standardized cross-chain bridging event payload for external relayers
 //! to process and mint/unlock on the destination EVM network.
 
+use accensa_common::events::PROTOCOL;
 use accensa_common::Error;
 use soroban_sdk::{contracttype, symbol_short, Address, BytesN, Env, Symbol};
 
@@ -68,7 +69,7 @@ pub fn execute_withdrawal_to_evm(
 
     // Emit standardized bridging event payload for external relayers
     env.events()
-        .publish((BRIDGE_TOPIC, WITHDRAW_ACTION, sequence), payload.clone());
+        .publish((PROTOCOL, BRIDGE_TOPIC, WITHDRAW_ACTION), payload.clone());
 
     Ok(payload)
 }

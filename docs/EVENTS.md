@@ -332,7 +332,9 @@ Emitted when a new payment stream is created via `create_stream`.
   - `deposit` (`i128`): Total escrowed deposit.
 
 ### `StreamClaimedEvent`
-Emitted when streamed funds are claimed via `claim_stream`.
+Emitted when streamed funds are claimed via `claim_stream`. If a fully claimed
+stream is closed at or after its stop ledger, this is emitted with `amount: 0`
+and `closed: true` and the stream record is removed.
 
 - **Topics**: `("stream_claimed_event", stream_id: u64)`
 - **Data Map**:

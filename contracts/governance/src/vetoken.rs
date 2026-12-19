@@ -323,7 +323,7 @@ mod tests {
         let member = Address::generate(&env);
         let other = Address::generate(&env);
         let members = Vec::from_array(&env, [member.clone(), other.clone()]);
-        let deposits = Vec::from_array(&env, [4u64, 1u64]);
+        let deposits = Vec::from_array(&env, [4i128, 1i128]);
         let gov_id = env.register(Governance, (members, deposits, 5000u32, 100u32));
         let gov = GovernanceClient::new(&env, &gov_id);
 
@@ -483,7 +483,7 @@ mod tests {
             Governance,
             (
                 Vec::from_array(&h.env, [h.member.clone()]),
-                Vec::from_array(&h.env, [4u64]),
+                Vec::from_array(&h.env, [4i128]),
                 5000u32,
                 100u32,
             ),
