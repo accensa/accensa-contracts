@@ -9,6 +9,8 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
+- **Docs (issues #1120, #1121, #1122, #1123):** Renumber the RefundVault event reference sections so each number is unique, reword the refund fee note to use emitted fields, state the occupied and retired values in the shared error comment, and use full repository paths in the invariants index. No code or behaviour change.
+
 - **`cross-chain` (issue #1056):** `execute_withdrawal_to_evm` now publishes outbound bridge events with the canonical `(PROTOCOL, BRIDGE_TOPIC, WITHDRAW_ACTION)` topic tuple so indexers filtering on the root protocol topic receive them.
 
 - **Breaking (`governance`, issue #1057):** Deposits, `get_member_deposit`, `get_total_deposits`, `get_quarantined`, and `RagequitEvent.deposit_burned` now use `i128` instead of `u64`, so token amounts keep full Soroban precision. The constructor rejects negative deposits with `Error::InvalidAmount` (code 36), and quadratic voting uses the new `isqrt_i128` helper.
