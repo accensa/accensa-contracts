@@ -308,6 +308,14 @@ VAULT_HASH="unknown"
 assert_output_contains "artifact hash is unknown or invalid" "unknown vault hash rejected" bash -c 'ANCHOR_WASM="$1" VAULT_WASM="$2" ANCHOR_HASH="$3" VAULT_HASH="$4" validate_pubnet_artifacts' _ "$ANCHOR_WASM" "$VAULT_WASM" "$ANCHOR_HASH" "$VAULT_HASH"
 
 echo ""
+echo "--- artifacts required before any deploy ---"
+setup
+eval "$(sed -n '/^require_artifacts()/,/^}/p' "$SCRIPT")"
+export -f require_artifacts
+assert_exit_zero "all artifacts present passes" require_artifacts "$ANCHOR_WASM" "$VAULT_WASM"
+assert_output_contains "receipt_shard.wasm" "missing shard artifact rejected" bash -c 'require_artifacts "$1" "$2"' _ "$ANCHOR_WASM" "$MOCK_TMPDIR/receipt_shard.wasm"
+
+echo ""
 echo "--- sha256_of: hash computation ---"
 setup
 TEST_FILE="$MOCK_TMPDIR/testfile.txt"

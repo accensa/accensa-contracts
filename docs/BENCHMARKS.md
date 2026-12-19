@@ -118,6 +118,28 @@ test that produces the value.
 The `verify_receipt_leaf` values are in the table above; that test is the only
 source for them (`contracts/receipt-anchor/src/budget_test.rs:245`).
 
+#### Why the two `settle` rows match
+
+The CPU cost of `settle` does not depend on the amount: the amount is a
+fixed-width `i128` that is compared and passed to the token, and every amount
+takes the same path. Settling 1, 10, 500, 999 and 1000 units of a 1000-unit
+authorization, each on a fresh `Env` with the budget reset just before the
+call, measured the same figures on 2026-12-19:
+
+| `actual` | CPU instructions | Memory (bytes) |
+| --- | --- | --- |
+| 1 | 954,595 | 1,307,748 |
+| 10 | 954,595 | 1,307,748 |
+| 500 | 954,595 | 1,307,748 |
+| 999 | 954,595 | 1,307,748 |
+| 1000 | 954,595 | 1,307,748 |
+
+The wasm was built as CI builds it (`stellar` 28.1.0 with `--optimize=false`,
+then `scripts/optimize_wasm.sh` with `wasm-opt` 133) and run with
+`--features budget-assert`. The total is about 3% below the committed 985,389,
+which was measured on 2026-10-16. The committed baseline and its 1,135,000
+ceiling (985,389 * 1.15) are unchanged.
+
 (1) No memory baseline is committed for `authorize` or `settle`: the Tier A
 `#[budget_cpu_lt]` gates assert CPU only. Memory baselines exist only for the
 test-host regressions listed above.
