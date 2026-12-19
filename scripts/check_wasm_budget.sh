@@ -32,7 +32,7 @@ elif ! jq -e . "$BUDGET_FILE" >/dev/null 2>&1; then
   FAILED=1
 fi
 
-CONTRACTS=("receipt_anchor" "refund_vault" "refund_policy_time" "refund_policy_vdf" "refund_vault_factory" "governance" "multisig_account" "receipt_shard" "state_channel" "stream_vault" "upto_authorization")
+CONTRACTS=("receipt_anchor" "refund_vault" "refund_policy_time" "refund_policy_vdf" "refund_vault_factory" "governance" "multisig_account" "receipt_shard" "state_channel" "stream_vault" "upto_authorization" "treasury" "cross_chain")
 
 # The checked set is the union of the hardcoded contract list above and every
 # key present in .wasm-budget.json, so a budget entry with no hardcoded entry
