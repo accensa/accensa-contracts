@@ -4,6 +4,8 @@
 //! point operations, ensuring precision for token balances with 7 decimal
 //! places (Stellar native standard).
 
+use crate::Error;
+
 /// Compute the integer square root of `n` using Newton-Raphson iteration.
 ///
 /// Returns `floor(sqrt(n))`. Handles overflow protection for `u64` inputs.
@@ -45,6 +47,36 @@ pub fn isqrt(n: u64) -> u64 {
         let next_x = x.saturating_add(n / x) / 2;
         if next_x >= x {
             break x;
+        }
+        x = next_x;
+    }
+}
+
+/// Compute the integer square root of an `i128` using Newton-Raphson iteration.
+///
+/// Returns `floor(sqrt(n))`. Rejects negative amounts with
+/// [`Error::InvalidAmount`] because token balances being rooted are never
+/// negative.
+pub fn isqrt_i128(n: i128) -> Result<i128, Error> {
+    if n < 0 {
+        return Err(Error::InvalidAmount);
+    }
+    if n == 0 {
+        return Ok(0);
+    }
+    if n < 4 {
+        return Ok(1);
+    }
+
+    // Initial estimate from the bit length: `2^ceil(bit_len/2) >= sqrt(n)`.
+    let bit_len = 128 - n.leading_zeros();
+    let mut x: i128 = 1i128 << bit_len.div_ceil(2);
+
+    // Newton-Raphson iteration, descending monotonically to floor(sqrt(n)).
+    loop {
+        let next_x = x.saturating_add(n / x) / 2;
+        if next_x >= x {
+            return Ok(x);
         }
         x = next_x;
     }
@@ -109,5 +141,47 @@ mod tests {
         assert_eq!(isqrt(100_000000), 10000);
         // 10 tokens (with 7 decimals) = 100_000_000 units -> sqrt = 10_000
         assert_eq!(isqrt(10_0000000), 10000);
+    }
+
+    #[test]
+    fn test_isqrt_i128_basic() {
+        assert_eq!(isqrt_i128(0), Ok(0));
+        assert_eq!(isqrt_i128(1), Ok(1));
+        assert_eq!(isqrt_i128(2), Ok(1));
+        assert_eq!(isqrt_i128(3), Ok(1));
+        assert_eq!(isqrt_i128(4), Ok(2));
+        assert_eq!(isqrt_i128(8), Ok(2));
+        assert_eq!(isqrt_i128(9), Ok(3));
+        assert_eq!(isqrt_i128(15), Ok(3));
+        assert_eq!(isqrt_i128(16), Ok(4));
+        assert_eq!(isqrt_i128(100), Ok(10));
+    }
+
+    #[test]
+    fn test_isqrt_i128_rejects_negative() {
+        assert_eq!(isqrt_i128(-1), Err(Error::InvalidAmount));
+        assert_eq!(isqrt_i128(i128::MIN), Err(Error::InvalidAmount));
+    }
+
+    #[test]
+    fn test_isqrt_i128_large_values() {
+        let cases = [
+            1_000_000_000_000i128,
+            100_000_000_000_000_000_000_000_000_000i128,
+            (1i128 << 120) - 1,
+            i128::MAX,
+        ];
+        for n in cases {
+            let root = isqrt_i128(n).unwrap();
+            let root_u = root as u128;
+            let n_u = n as u128;
+            assert!(root_u * root_u <= n_u, "root^2 must not exceed input");
+            assert!(
+                (root_u + 1) * (root_u + 1) > n_u,
+                "next square must exceed input"
+            );
+        }
+        assert_eq!(isqrt_i128(1i128 << 120), Ok(1i128 << 60));
+        assert_eq!(isqrt_i128(i128::MAX), Ok(13043817825332782212));
     }
 }

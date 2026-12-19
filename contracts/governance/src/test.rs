@@ -193,7 +193,7 @@ fn setup() -> Harness {
     let m3 = Address::generate(&env);
 
     let members = Vec::from_array(&env, [m1.clone(), m2.clone(), m3.clone()]);
-    let deposits = Vec::from_array(&env, [1u64, 1u64, 4u64]);
+    let deposits = Vec::from_array(&env, [1i128, 1i128, 4i128]);
 
     let gov_id = env.register(Governance, (members, deposits, 6000u32, 100u32));
     let gov = GovernanceClient::new(&env, &gov_id);
@@ -225,7 +225,7 @@ fn constructor_rejects_mismatched_lengths() {
     let env = Env::default();
     let m1 = Address::generate(&env);
     let members = Vec::from_array(&env, [m1]);
-    let deposits = Vec::from_array(&env, [1u64, 2u64]);
+    let deposits = Vec::from_array(&env, [1i128, 2i128]);
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         env.register(Governance, (members, deposits, 5000u32, 10u32))
     }));
@@ -240,7 +240,7 @@ fn constructor_rejects_zero_threshold() {
     let env = Env::default();
     let m1 = Address::generate(&env);
     let members = Vec::from_array(&env, [m1]);
-    let deposits = Vec::from_array(&env, [1u64]);
+    let deposits = Vec::from_array(&env, [1i128]);
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         env.register(Governance, (members, deposits, 0u32, 10u32))
     }));
@@ -252,7 +252,7 @@ fn constructor_rejects_zero_voting_period() {
     let env = Env::default();
     let m1 = Address::generate(&env);
     let members = Vec::from_array(&env, [m1]);
-    let deposits = Vec::from_array(&env, [1u64]);
+    let deposits = Vec::from_array(&env, [1i128]);
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         env.register(Governance, (members, deposits, 5000u32, 0u32))
     }));
@@ -456,6 +456,54 @@ fn quadratic_weight_is_sqrt_of_deposit() {
 }
 
 #[test]
+fn quadratic_weight_supports_large_i128_deposits() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let m1 = Address::generate(&env);
+    let m2 = Address::generate(&env);
+    let d1 = (1i128 << 50) * (1i128 << 50);
+    let d2 = 1_000_000_000_000_000_000_000_000_000_000i128;
+
+    let members = Vec::from_array(&env, [m1.clone(), m2.clone()]);
+    let deposits = Vec::from_array(&env, [d1, d2]);
+    let gov_id = env.register(Governance, (members, deposits, 5000u32, 100u32));
+    let gov = GovernanceClient::new(&env, &gov_id);
+
+    assert_eq!(gov.get_member_deposit(&m1), d1);
+    assert_eq!(gov.get_member_deposit(&m2), d2);
+    assert_eq!(gov.get_member_weight(&m1), 1u64 << 50);
+    assert_eq!(gov.get_member_weight(&m2), 1_000_000_000_000_000);
+    assert_eq!(gov.get_total_deposits(), d1 + d2);
+}
+
+#[test]
+fn constructor_rejects_negative_i128_deposit() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let m1 = Address::generate(&env);
+    let gov_id = env.register(
+        Governance,
+        (
+            Vec::from_array(&env, [m1.clone()]),
+            Vec::from_array(&env, [1i128]),
+            5000u32,
+            10u32,
+        ),
+    );
+    let res = env.as_contract(&gov_id, || {
+        Governance::__constructor(
+            env.clone(),
+            Vec::from_array(&env, [m1]),
+            Vec::from_array(&env, [-1i128]),
+            5000u32,
+            10u32,
+        )
+    });
+    assert_eq!(res, Err(Error::InvalidAmount));
+}
+
+#[test]
 fn quadratic_weight_prevents_whale_domination() {
     let env = Env::default();
     env.mock_all_auths();
@@ -468,7 +516,7 @@ fn quadratic_weight_prevents_whale_domination() {
     // With linear voting, m2 would have 100x more power
     // With quadratic voting, m2 has only 10x more power
     let members = Vec::from_array(&env, [m1.clone(), m2.clone()]);
-    let deposits = Vec::from_array(&env, [100u64, 10000u64]);
+    let deposits = Vec::from_array(&env, [100i128, 10000i128]);
     let gov_id = env.register(Governance, (members, deposits, 5000u32, 100u32));
     let gov = GovernanceClient::new(&env, &gov_id);
 
@@ -530,7 +578,7 @@ fn maximum_anonymity_set_fits_soroban_cpu_budget() {
         let secret = crate::ring_sig::test_support::secret(&env, u64::from(seed));
         let public_key = crate::ring_sig::test_support::public(&env, &secret);
         members.push_back(member);
-        deposits.push_back(1u64);
+        deposits.push_back(1i128);
         ring.push_back(public_key);
         secrets.push(secret);
     }

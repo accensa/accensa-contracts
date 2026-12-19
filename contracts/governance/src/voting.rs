@@ -6,7 +6,7 @@
 
 use soroban_sdk::{Address, Env};
 
-use crate::math::isqrt;
+use crate::math::isqrt_i128;
 use crate::DataKey;
 
 /// Calculate the quadratic voting weight for a member based on their
@@ -15,18 +15,23 @@ use crate::DataKey;
 /// Returns `sqrt(deposit)` where `deposit` is the stored token balance
 /// for the member. Returns `0` if the member is not registered.
 pub fn quadratic_weight(env: &Env, member: &Address) -> u64 {
-    let deposit = env
+    let deposit: i128 = env
         .storage()
         .persistent()
         .get(&DataKey::MemberDeposit(member.clone()))
-        .unwrap_or(0u64);
-    if deposit == 0 {
+        .unwrap_or(0i128);
+    if deposit <= 0 {
         return 0;
     }
     // Escrowed, time-weighted voting power (issue #438) is added to the input
     // of the formula, not to the formula. Without a lock it is zero, so a
     // member's weight is exactly what it was.
-    isqrt(deposit.saturating_add(crate::vetoken::voting_power(env, member)))
+    let escrow = i128::from(crate::vetoken::voting_power(env, member));
+    let total = deposit.saturating_add(escrow);
+    match isqrt_i128(total) {
+        Ok(root) => u64::try_from(root).unwrap_or(u64::MAX),
+        Err(_) => 0,
+    }
 }
 
 /// Accumulate quadratic voting weight into a proposal tally.
@@ -45,7 +50,7 @@ pub fn accumulate_quadratic_weight(proposal: &mut crate::Proposal, weight: u64, 
 ///
 /// Must be called during initialization or by an authorized admin.
 /// The deposit amount determines the member's voting power as `sqrt(deposit)`.
-pub fn register_deposit(env: &Env, member: &Address, deposit: u64) {
+pub fn register_deposit(env: &Env, member: &Address, deposit: i128) {
     env.storage()
         .persistent()
         .set(&DataKey::MemberDeposit(member.clone()), &deposit);
@@ -54,11 +59,11 @@ pub fn register_deposit(env: &Env, member: &Address, deposit: u64) {
 /// Read-only: get a member's raw deposit amount.
 // Not yet called by the contract.
 #[allow(dead_code)]
-pub fn get_deposit(env: &Env, member: &Address) -> u64 {
+pub fn get_deposit(env: &Env, member: &Address) -> i128 {
     env.storage()
         .persistent()
         .get(&DataKey::MemberDeposit(member.clone()))
-        .unwrap_or(0)
+        .unwrap_or(0i128)
 }
 
 #[cfg(test)]
@@ -73,7 +78,7 @@ mod tests {
         env.mock_all_auths();
         let founder = Address::generate(&env);
         let members = soroban_sdk::Vec::from_array(&env, [founder]);
-        let deposits = soroban_sdk::Vec::from_array(&env, [1u64]);
+        let deposits = soroban_sdk::Vec::from_array(&env, [1i128]);
         let id = env.register(crate::Governance, (members, deposits, 10_000u32, 100u32));
         (env, id)
     }
@@ -101,6 +106,17 @@ mod tests {
             // 10 tokens with 7 decimal places = 100_000_000 units -> sqrt = 10_000
             register_deposit(&env, &member, 10_0000000);
             assert_eq!(quadratic_weight(&env, &member), 10_000);
+        });
+    }
+
+    #[test]
+    fn test_quadratic_weight_full_i128_precision() {
+        let (env, id) = setup();
+        let member = Address::generate(&env);
+        env.as_contract(&id, || {
+            // 1e30 stroops (a large token supply above u64::MAX): sqrt = 1e15
+            register_deposit(&env, &member, 1_000_000_000_000_000_000_000_000_000_000i128);
+            assert_eq!(quadratic_weight(&env, &member), 1_000_000_000_000_000);
         });
     }
 }
