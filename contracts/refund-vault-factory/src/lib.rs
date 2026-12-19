@@ -18,7 +18,7 @@
 
 #![no_std]
 
-mod fee;
+pub mod fee;
 use accensa_common::VaultInit;
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, symbol_short, xdr::ToXdr,
@@ -60,6 +60,8 @@ pub enum Error {
     /// The merchant attempted to deploy with a pre-emptive salt collision.
     SaltCollision = 5,
     FeeExceedsHardcap = 6,
+    /// A checked fee calculation would overflow.
+    MathOverflow = 7,
 }
 
 /// Storage keys for the index-based vault registry (issue #1063).
