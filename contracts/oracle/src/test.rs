@@ -160,6 +160,27 @@ fn monotonic_round_ids_enforced() {
     );
 }
 
+/// A round stamped at the current ledger is accepted; a round dated even one
+/// ledger in the future is rejected on write, so a future-dated answer can
+/// never be stored and then read as perpetually fresh (#1135).
+#[test]
+fn future_dated_round_rejected_on_write() {
+    let (env, id, _) = setup();
+    let c = ChainlinkConsumerClient::new(&env, &id);
+    let now = env.ledger().sequence();
+
+    // At the current ledger: accepted, and stored verbatim.
+    c.set_round_data(&round(1, 100, now));
+    assert_eq!(c.get_round_data(&1).updated_at, now);
+
+    // One ledger in the future: rejected, nothing stored.
+    assert_eq!(
+        c.try_set_round_data(&round(2, 100, now + 1)),
+        Err(Ok(Error::FutureRound))
+    );
+    assert_eq!(c.try_get_round_data(&2), Err(Ok(Error::NoData)));
+}
+
 #[test]
 fn stored_rounds_are_returned_verbatim_by_get_and_latest() {
     let (env, id, _) = setup();
