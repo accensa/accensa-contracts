@@ -65,8 +65,11 @@ fn key(channel_id: u64) -> DataKey {
     DataKey::Bounty(channel_id)
 }
 
+// Persistent, one entry per channel: instance storage is loaded on every call
+// to the contract, so per-channel bounties there would make every unrelated
+// call pay for all of them.
 fn load(env: &Env, channel_id: u64) -> Option<WatchtowerBounty> {
-    env.storage().instance().get(&key(channel_id))
+    env.storage().persistent().get(&key(channel_id))
 }
 
 /// The configured reward for `channel_id`, in basis points (`0` if unset).
@@ -74,8 +77,12 @@ pub(crate) fn reward_bps(env: &Env, channel_id: u64) -> u32 {
     load(env, channel_id).map(|b| b.reward_bps).unwrap_or(0)
 }
 
+/// Writes the bounty and extends its entry by the channel TTL, as
+/// `multi_asset` does for its per-channel entries.
 fn store(env: &Env, channel_id: u64, bounty: &WatchtowerBounty) {
-    env.storage().instance().set(&key(channel_id), bounty);
+    let storage = env.storage().persistent();
+    storage.set(&key(channel_id), bounty);
+    storage.extend_ttl(&key(channel_id), crate::TTL_EXTEND, crate::TTL_EXTEND);
 }
 
 /// Configure (or update) the bounty on `channel_id`. Receiver-authorized.

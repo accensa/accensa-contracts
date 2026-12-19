@@ -2,8 +2,10 @@
 
 use crate::{chainlink::RoundData, ChainlinkConsumer, ChainlinkConsumerClient, Error};
 use soroban_sdk::{
-    testutils::{Address as _, Ledger},
-    Address, BytesN, Env,
+    testutils::{
+        Address as _, AuthorizedFunction, AuthorizedInvocation, Ledger, MockAuth, MockAuthInvoke,
+    },
+    Address, BytesN, Env, IntoVal, Symbol,
 };
 
 fn setup() -> (Env, Address, Address) {
@@ -14,6 +16,54 @@ fn setup() -> (Env, Address, Address) {
     let id = env.register(ChainlinkConsumer, ());
     ChainlinkConsumerClient::new(&env, &id).initialize(&admin);
     (env, id, admin)
+}
+
+/// Calls `initialize(admin)` with only `signer`'s authorization available.
+fn initialize_signed_by(env: &Env, id: &Address, admin: &Address, signer: &Address) -> bool {
+    env.mock_auths(&[MockAuth {
+        address: signer,
+        invoke: &MockAuthInvoke {
+            contract: id,
+            fn_name: "initialize",
+            args: (admin.clone(),).into_val(env),
+            sub_invokes: &[],
+        },
+    }]);
+    ChainlinkConsumerClient::new(env, id)
+        .try_initialize(admin)
+        .is_ok()
+}
+
+#[test]
+fn initialize_without_the_admins_authorization_is_refused() {
+    let env = Env::default();
+    let id = env.register(ChainlinkConsumer, ());
+    let admin = Address::generate(&env);
+    let claimant = Address::generate(&env);
+    let client = ChainlinkConsumerClient::new(&env, &id);
+
+    // No signature at all, then someone else's: neither binds the admin.
+    assert!(client.try_initialize(&admin).is_err());
+    assert!(!initialize_signed_by(&env, &id, &admin, &claimant));
+    assert_eq!(client.get_admin(), None);
+
+    // With the admin's own signature the binding goes through.
+    assert!(initialize_signed_by(&env, &id, &admin, &admin));
+    assert_eq!(
+        env.auths(),
+        [(
+            admin.clone(),
+            AuthorizedInvocation {
+                function: AuthorizedFunction::Contract((
+                    id.clone(),
+                    Symbol::new(&env, "initialize"),
+                    (admin.clone(),).into_val(&env),
+                )),
+                sub_invocations: [].into(),
+            }
+        )]
+    );
+    assert_eq!(client.get_admin(), Some(admin));
 }
 
 fn round(round_id: u64, answer: i128, updated_at: u32) -> RoundData {
