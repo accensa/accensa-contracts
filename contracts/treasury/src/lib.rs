@@ -38,6 +38,7 @@
 
 #![no_std]
 
+use accensa_common::reentrancy::ReentrancyGuard;
 use accensa_common::storage::{
     extend_instance_ttl_default, DEFAULT_TTL_BUMP, DEFAULT_TTL_LOW_WATER,
 };
@@ -394,57 +395,10 @@ impl Treasury {
     ///   before the cliff, and on a repeat claim in the same ledger);
     /// - [`Error::MathOverflow`] if the vesting arithmetic overflows.
     pub fn claim_vested(env: Env, beneficiary: Address) -> Result<i128, Error> {
-        require_initialized(&env)?;
-        beneficiary.require_auth();
-
-        let key = DataKey::Schedule(beneficiary.clone());
-        let mut schedule = load_schedule(&env, &beneficiary)?;
-
-        let amount = schedule.claimable(env.ledger().timestamp())?;
-        if amount <= 0 {
-            return Err(Error::NothingToClaim);
-        }
-
-        // Checks-effects-interactions: persist the claim before the token
-        // transfer, so a re-entrant token cannot claim the same unlock twice.
-        schedule.claimed = schedule
-            .claimed
-            .checked_add(amount)
-            .ok_or(Error::MathOverflow)?;
-        env.storage().persistent().set(&key, &schedule);
-        bump_ttl(&env, &key);
-
-        let token_addr: Address = env
-            .storage()
-            .instance()
-            .get(&DataKey::Token)
-            .ok_or(Error::NotInitialized)?;
-        let token_client = token::Client::new(&env, &token_addr);
-
-        // A claim must never fail because governance parked the float in a
-        // yield strategy: recall the shortfall from the portfolio first
-        // (issue #466). The reserve policy is the routine buffer; this is what
-        // makes the promise above hold even at a 0% reserve.
-        strategies::with_lock(&env, || {
-            strategies::ensure_liquidity(
-                &env,
-                &token_client,
-                token_client.balance(&env.current_contract_address()),
-                amount,
-            )
-        })?;
-
-        token_client.transfer(&env.current_contract_address(), &beneficiary, &amount);
-
-        ClaimedEvent {
-            beneficiary,
-            amount,
-            total_claimed: schedule.claimed,
-        }
-        .publish(&env);
-
-        extend_instance_ttl_default(&env);
-        Ok(amount)
+        ReentrancyGuard::acquire(&env).map_err(|_| Error::ReentrancyBlocked)?;
+        let result = claim_vested_inner(&env, beneficiary);
+        ReentrancyGuard::release(&env);
+        result
     }
 
     // ── Governance-token buyback & burn (issue #465) ─────────────────────
@@ -824,6 +778,60 @@ fn init(env: &Env, admin: Address, token: Address) -> Result<(), Error> {
     env.storage().instance().set(&DataKey::Token, &token);
     extend_instance_ttl_default(env);
     Ok(())
+}
+
+fn claim_vested_inner(env: &Env, beneficiary: Address) -> Result<i128, Error> {
+    require_initialized(env)?;
+    beneficiary.require_auth();
+
+    let key = DataKey::Schedule(beneficiary.clone());
+    let mut schedule = load_schedule(env, &beneficiary)?;
+
+    let amount = schedule.claimable(env.ledger().timestamp())?;
+    if amount <= 0 {
+        return Err(Error::NothingToClaim);
+    }
+
+    // Checks-effects-interactions: persist the claim before the token
+    // transfer, so a re-entrant token cannot claim the same unlock twice.
+    schedule.claimed = schedule
+        .claimed
+        .checked_add(amount)
+        .ok_or(Error::MathOverflow)?;
+    env.storage().persistent().set(&key, &schedule);
+    bump_ttl(env, &key);
+
+    let token_addr: Address = env
+        .storage()
+        .instance()
+        .get(&DataKey::Token)
+        .ok_or(Error::NotInitialized)?;
+    let token_client = token::Client::new(env, &token_addr);
+
+    // A claim must never fail because governance parked the float in a
+    // yield strategy: recall the shortfall from the portfolio first
+    // (issue #466). The reserve policy is the routine buffer; this is what
+    // makes the promise above hold even at a 0% reserve.
+    strategies::with_lock(env, || {
+        strategies::ensure_liquidity(
+            env,
+            &token_client,
+            token_client.balance(&env.current_contract_address()),
+            amount,
+        )
+    })?;
+
+    token_client.transfer(&env.current_contract_address(), &beneficiary, &amount);
+
+    ClaimedEvent {
+        beneficiary,
+        amount,
+        total_claimed: schedule.claimed,
+    }
+    .publish(env);
+
+    extend_instance_ttl_default(env);
+    Ok(amount)
 }
 
 pub(crate) fn require_initialized(env: &Env) -> Result<(), Error> {

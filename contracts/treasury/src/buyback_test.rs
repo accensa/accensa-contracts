@@ -46,7 +46,86 @@ impl MockDex {
     }
 }
 
-// ── Setup ──────────────────────────────────────────────────────────────────
+// ── Re-entrant DEX router ─────────────────────────────────────────────────
+
+mod mock_reentrant_router {
+    use soroban_sdk::{contract, contractimpl, token, Address, Env};
+
+    const RESULT_SUCCEEDED: u32 = 0;
+    const RESULT_HOST_BLOCKED: u32 = 1;
+    const RESULT_GUARD_BLOCKED: u32 = 2;
+    const RESULT_OTHER_ERROR: u32 = 3;
+    const RESULT_NOT_ATTEMPTED: u32 = 4;
+
+    /// Router that tries to re-enter the treasury while the swap is in flight.
+    #[contract]
+    pub struct MockReentrantRouter;
+
+    #[contractimpl]
+    impl MockReentrantRouter {
+        pub fn arm(env: Env, treasury: Address, beneficiary: Address) {
+            env.storage().instance().set(&0u32, &treasury);
+            env.storage().instance().set(&1u32, &beneficiary);
+            env.storage().instance().set(&2u32, &RESULT_NOT_ATTEMPTED);
+            env.storage().instance().set(&3u32, &RESULT_NOT_ATTEMPTED);
+        }
+
+        pub fn buyback_reentry_result(env: Env) -> u32 {
+            env.storage()
+                .instance()
+                .get(&2u32)
+                .unwrap_or(RESULT_NOT_ATTEMPTED)
+        }
+
+        pub fn claim_reentry_result(env: Env) -> u32 {
+            env.storage()
+                .instance()
+                .get(&3u32)
+                .unwrap_or(RESULT_NOT_ATTEMPTED)
+        }
+
+        pub fn swap(
+            env: Env,
+            _token_in: Address,
+            token_out: Address,
+            amount_in: i128,
+            _min_amount_out: i128,
+            recipient: Address,
+        ) -> i128 {
+            let treasury: Address = env.storage().instance().get(&0u32).unwrap();
+            let beneficiary: Address = env.storage().instance().get(&1u32).unwrap();
+            let client = crate::TreasuryClient::new(&env, &treasury);
+
+            let buyback = match client.try_execute_buyback(&amount_in, &1) {
+                Ok(_) => RESULT_SUCCEEDED,
+                Err(Ok(crate::Error::ReentrancyBlocked)) => RESULT_GUARD_BLOCKED,
+                Err(Ok(_)) => RESULT_OTHER_ERROR,
+                Err(Err(_)) => RESULT_HOST_BLOCKED,
+            };
+            let claim = match client.try_claim_vested(&beneficiary) {
+                Ok(_) => RESULT_SUCCEEDED,
+                Err(Ok(crate::Error::ReentrancyBlocked)) => RESULT_GUARD_BLOCKED,
+                Err(Ok(_)) => RESULT_OTHER_ERROR,
+                Err(Err(_)) => RESULT_HOST_BLOCKED,
+            };
+
+            env.storage().instance().set(&2u32, &buyback);
+            env.storage().instance().set(&3u32, &claim);
+
+            let out = amount_in * 2;
+            token::Client::new(&env, &token_out).transfer(
+                &env.current_contract_address(),
+                &recipient,
+                &out,
+            );
+            out
+        }
+    }
+}
+
+use mock_reentrant_router::{MockReentrantRouter, MockReentrantRouterClient};
+
+// ── Setup ────────────────────────────────────────────────────────────────
 
 struct Ctx {
     env: Env,
@@ -404,4 +483,69 @@ fn rejected_buyback_below_min_amount_out_emits_no_executed_event() {
     // Treasury float and burn address remain unchanged.
     assert_eq!(ctx.balance(&ctx.fee_token, &ctx.treasury), FEE_SUPPLY);
     assert_eq!(ctx.balance(&ctx.gov_token, &ctx.burn_address), 0);
+}
+
+// ── Reentrancy protection (issue #1060) ────────────────────────────────────
+
+#[test]
+fn reentrant_router_is_blocked_from_buyback_and_claim_during_swap() {
+    let ctx = setup();
+    let router = ctx.env.register(MockReentrantRouter, ());
+    StellarAssetClient::new(&ctx.env, &ctx.gov_token).mint(&router, &GOV_SUPPLY);
+    let beneficiary = Address::generate(&ctx.env);
+
+    ctx.client.set_buyback_config(
+        &ctx.fee_token,
+        &ctx.gov_token,
+        &router,
+        &ctx.burn_address,
+        &100,
+    );
+    MockReentrantRouterClient::new(&ctx.env, &router).arm(&ctx.treasury, &beneficiary);
+
+    // 2x rate: the swap still completes, but both re-entrant calls are rejected.
+    let burned = ctx.client.execute_buyback(&1_000, &100);
+    assert_eq!(burned, 2_000);
+
+    let router_client = MockReentrantRouterClient::new(&ctx.env, &router);
+    let buyback_result = router_client.buyback_reentry_result();
+    let claim_result = router_client.claim_reentry_result();
+    assert!(
+        buyback_result == 1 || buyback_result == 2,
+        "re-entrant execute_buyback must be blocked (got {buyback_result})"
+    );
+    assert!(
+        claim_result == 1 || claim_result == 2,
+        "re-entrant claim_vested must be blocked (got {claim_result})"
+    );
+    assert_eq!(ctx.balance(&ctx.gov_token, &ctx.burn_address), 2_000);
+}
+
+#[test]
+fn buyback_and_claim_return_reentrancy_blocked_while_lock_is_held() {
+    let ctx = setup();
+    ctx.configure(100);
+    let beneficiary = Address::generate(&ctx.env);
+
+    ctx.env.as_contract(&ctx.treasury, || {
+        ctx.env
+            .storage()
+            .instance()
+            .set(&accensa_common::reentrancy::ReentrancyDataKey::Lock, &true);
+    });
+
+    assert_eq!(
+        ctx.client.try_execute_buyback(&1_000, &1),
+        Err(Ok(Error::ReentrancyBlocked))
+    );
+    assert_eq!(
+        ctx.client.try_claim_vested(&beneficiary),
+        Err(Ok(Error::ReentrancyBlocked))
+    );
+
+    // The lock is released again after the guarded entry points return.
+    ctx.env.as_contract(&ctx.treasury, || {
+        accensa_common::reentrancy::ReentrancyGuard::release(&ctx.env);
+    });
+    assert_eq!(ctx.client.execute_buyback(&1_000, &1), 1_000);
 }

@@ -2627,6 +2627,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 name = "upto-authorization"
 version = "0.1.0"
 dependencies = [
+ "accensa-common",
  "budget-macros",
  "ed25519-dalek 3.0.0",
  "proptest",
