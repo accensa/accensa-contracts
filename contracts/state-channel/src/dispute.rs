@@ -63,7 +63,7 @@ pub(crate) fn extend_window_on_late_counter_proof(
 /// The dispute window is still open at `current_ledger`, i.e. the lapsed
 /// deadline (`window_started + challenge_period`) has not yet passed.
 ///
-/// Returns `Err(Error::ChallengeActive)` when the window is closed, since a
+/// Returns `Err(Error::ChallengeExpired)` when the window is closed, since a
 /// caller attempting an in-window action (dispute / counter-evidence) is too
 /// late.
 pub(crate) fn ensure_window_open(

@@ -158,11 +158,22 @@ fn require_admin_reports_unauthorized_for_a_non_admin_caller_through_a_setter() 
     let bridge = CrossChainBridgeClient::new(&env, &bridge_id);
     let probe = GuardProbeClient::new(&env, &env.register(GuardProbe, ()));
 
-    // initialize performs no require_auth, so binding the real admin needs no
-    // mocked auth either; the probe is then a caller that passes
-    // require_auth (direct invoker) but is not that admin.
+    // Authorize only `initialize` so the real admin is bound while the
+    // subsequent `probe.try_set_peer` runs with no mocked auths: the probe
+    // passes `require_auth` as direct invoker, then hits `Unauthorized`.
     let admin = Address::generate(&env);
-    bridge.initialize(&admin, &Address::generate(&env), &1);
+    let token = Address::generate(&env);
+    env.mock_auths(&[soroban_sdk::testutils::MockAuth {
+        address: &admin,
+        invoke: &soroban_sdk::testutils::MockAuthInvoke {
+            contract: &bridge_id,
+            fn_name: "initialize",
+            args: soroban_sdk::IntoVal::into_val(&(&admin, &token, 1u32), &env),
+            sub_invokes: &[],
+        },
+    }]);
+    bridge.initialize(&admin, &token, &1);
+    env.set_auths(&[]);
 
     assert_eq!(
         probe.try_set_peer(&bridge_id, &peer(&env, 3)),
