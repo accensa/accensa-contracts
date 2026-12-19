@@ -119,6 +119,62 @@ fn test_delegation_expired_ledger_sequence_rejected() {
 }
 
 #[test]
+fn test_delegation_zero_expiration_rejected() {
+    let env = Env::default();
+    let contract_id = env.register(StateChannel, ());
+    env.as_contract(&contract_id, || {
+        env.ledger().set_sequence_number(100);
+
+        let master_sk = SigningKey::from_bytes(&[10u8; 32]);
+        let ephemeral_sk = SigningKey::from_bytes(&[20u8; 32]);
+
+        let cert = DelegationCertificate {
+            master_pubkey: pubkey(&env, &master_sk),
+            ephemeral_pubkey: pubkey(&env, &ephemeral_sk),
+            expires_at_ledger: 0,
+            channel_id: 1,
+        };
+
+        let cert_sig = sign_cert(&env, &contract_id, &master_sk, &cert);
+
+        assert_eq!(
+            cert.verify(&env, &cert_sig, &cert.master_pubkey, 1),
+            Err(Error::InvalidAmount)
+        );
+    });
+}
+
+#[test]
+fn test_delegation_expiration_boundary_is_inclusive() {
+    let env = Env::default();
+    let contract_id = env.register(StateChannel, ());
+    env.as_contract(&contract_id, || {
+        let master_sk = SigningKey::from_bytes(&[10u8; 32]);
+        let ephemeral_sk = SigningKey::from_bytes(&[20u8; 32]);
+
+        let cert = DelegationCertificate {
+            master_pubkey: pubkey(&env, &master_sk),
+            ephemeral_pubkey: pubkey(&env, &ephemeral_sk),
+            expires_at_ledger: 200,
+            channel_id: 1,
+        };
+
+        let cert_sig = sign_cert(&env, &contract_id, &master_sk, &cert);
+
+        // Exactly at the expiration ledger the certificate is still valid.
+        env.ledger().set_sequence_number(200);
+        assert_eq!(cert.verify(&env, &cert_sig, &cert.master_pubkey, 1), Ok(()));
+
+        // One ledger past the expiration it must be rejected.
+        env.ledger().set_sequence_number(201);
+        assert_eq!(
+            cert.verify(&env, &cert_sig, &cert.master_pubkey, 1),
+            Err(Error::WindowExpired)
+        );
+    });
+}
+
+#[test]
 fn test_delegation_wrong_channel_rejected() {
     let env = Env::default();
     let contract_id = env.register(StateChannel, ());
