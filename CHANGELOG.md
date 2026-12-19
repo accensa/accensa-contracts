@@ -9,6 +9,10 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
+- **`deploy.sh` (issues #1158, #1159):** fix deploying `main`. The script now uploads the `ReceiptShard` wasm and passes `shard_wasm_hash` to `ReceiptAnchor.initialize`, passes `VaultInit` to the `RefundVault` constructor, deploys `RefundPolicyTime` when there is a refund window (a windowed vault without it rejects every refund), stops before deploying anything if a wasm is missing, and verifies pubnet deployments by wasm hash instead of a `get_version` function that does not exist. `scripts/check_deploy_args.sh` checks every `deploy` and `invoke` in the script against the contract specs in CI.
+
+- **`receipt-shard` (issue #1157):** `get_shard_diagnostics` no longer miscounts `active_dispute_count` when a batch id ahead of the pruning cursor has no record, for example after `consolidate`. Such a range is read id by id; a clean range is still binary searched.
+
 - **`reputation`, CI, `deploy.sh` (issues #1172, #1173, #1174, #1175):** the WASM size gate now discovers every `cdylib` workspace member from `Cargo.toml` (keeping the hardcoded list and the `.wasm-budget.json` keys as a union), so `accensa_insurance`, `accensa_oracle`, `accensa_privacy` and `accensa_reputation` are size-checked with measured budgets; an artifact that cannot be read or measured fails the gate instead of reporting size 0. `sha256_of` in `deploy.sh` prints nothing and fails when it cannot hash a file instead of printing `unknown`, and every network now aborts before any `stellar contract deploy` when an artifact hash is missing. The badge store and the dispute tombstone use the shared `accensa_common` persistent TTL policy instead of bare `(100, 518_400)` copies, as do the other reputation call sites. Behaviour is unchanged.
 
 - **`treasury` (issue #1060):** `execute_buyback` and `claim_vested` now hold `accensa_common::reentrancy::ReentrancyGuard`, so a re-entrant DEX router or token is rejected with `Error::ReentrancyBlocked`.

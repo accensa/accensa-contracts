@@ -167,6 +167,20 @@ validate_pubnet_artifacts() {
   return 0
 }
 
+# Every artifact must exist before anything is uploaded or deployed: a missing
+# one found later would leave contracts on chain, paying rent, half set up.
+require_artifacts() {
+  local errors=0 wasm
+  for wasm in "$@"; do
+    if [ ! -f "$wasm" ]; then
+      echo "❌ FAIL: Missing WASM artifact: $wasm." >&2
+      errors=$((errors + 1))
+    fi
+  done
+  [ "$errors" -gt 0 ] && return 1
+  return 0
+}
+
 # Hash both artifacts into ANCHOR_HASH / VAULT_HASH. Every network deploys
 # through this, not only pubnet: a contract whose hash cannot be computed is
 # not deployed, so the recorded deployments/<network>.env never carries a
@@ -286,14 +300,26 @@ fi
 # ---------------------------------------------------------------------------
 echo "🚀 Building contracts..."
 stellar contract build
+# Not a default workspace member, so the command above does not build it.
+stellar contract build --manifest-path contracts/refund-policy-time/Cargo.toml
 
 # ---------------------------------------------------------------------------
 # Compute WASM hashes (must be after build, before deploy)
 # ---------------------------------------------------------------------------
 ANCHOR_WASM="target/wasm32v1-none/release/receipt_anchor.wasm"
 VAULT_WASM="target/wasm32v1-none/release/refund_vault.wasm"
+SHARD_WASM="target/wasm32v1-none/release/receipt_shard.wasm"
+POLICY_WASM="target/wasm32v1-none/release/refund_policy_time.wasm"
+require_artifacts "$ANCHOR_WASM" "$VAULT_WASM" "$SHARD_WASM" "$POLICY_WASM" || {
+  echo "❌ Aborting before anything is deployed." >&2
+  exit 1
+}
 
 if ! compute_artifact_hashes; then
+  echo "❌ Artifact hashing failed. Aborting before any deploy command." >&2
+  exit 1
+fi
+if ! SHARD_HASH=$(sha256_of "$SHARD_WASM") || ! POLICY_HASH=$(sha256_of "$POLICY_WASM"); then
   echo "❌ Artifact hashing failed. Aborting before any deploy command." >&2
   exit 1
 fi
@@ -322,6 +348,8 @@ if [ "$NETWORK" = "pubnet" ]; then
   echo "WASM artifacts to deploy:"
   echo "  ReceiptAnchor  $ANCHOR_HASH  ($ANCHOR_WASM)"
   echo "  RefundVault    $VAULT_HASH   ($VAULT_WASM)"
+  echo "  ReceiptShard   $SHARD_HASH  ($SHARD_WASM)"
+  echo "  TimePolicy     $POLICY_HASH  ($POLICY_WASM)"
   echo ""
   echo "Token:   $TOKEN"
   echo "Refund window: $REFUND_WINDOW_LEDGERS ledgers"
@@ -353,26 +381,50 @@ fi
 # ---------------------------------------------------------------------------
 # Deploy
 # ---------------------------------------------------------------------------
+# The anchor deploys its own shards, so it only needs the shard code on chain.
+echo "📦 Uploading ReceiptShard WASM..."
+SHARD_WASM_HASH=$(stellar contract upload \
+  --wasm "$SHARD_WASM" \
+  --source "$IDENTITY" --network "$NETWORK" | tail -n 1)
+if [[ ! "$SHARD_WASM_HASH" =~ ^[0-9a-f]{64}$ ]]; then
+  echo "❌ FAIL: ReceiptShard upload did not return a wasm hash: '$SHARD_WASM_HASH'." >&2
+  exit 1
+fi
+echo "   ReceiptShard wasm hash: $SHARD_WASM_HASH"
+
 echo "🚢 Deploying ReceiptAnchor..."
 ANCHOR_ID=$(stellar contract deploy \
   --wasm "$ANCHOR_WASM" \
   --source "$IDENTITY" --network "$NETWORK" 2>/dev/null | tail -n 1)
 echo "   ReceiptAnchor: $ANCHOR_ID"
 
+echo "⚙️  Initializing ReceiptAnchor..."
+stellar contract invoke --id "$ANCHOR_ID" --source "$IDENTITY" --network "$NETWORK" \
+  -- initialize --merchant "$DEPLOYER" --shard_wasm_hash "$SHARD_WASM_HASH"
+
+# A vault with a refund window rejects every refund unless it has a time policy
+# contract to evaluate the window.
+POLICY_ID=""
+TIME_POLICY=null
+if [ "$REFUND_WINDOW_LEDGERS" != "0" ]; then
+  echo "🚢 Deploying RefundPolicyTime..."
+  POLICY_ID=$(stellar contract deploy \
+    --wasm "$POLICY_WASM" \
+    --source "$IDENTITY" --network "$NETWORK" 2>/dev/null | tail -n 1)
+  echo "   RefundPolicyTime: $POLICY_ID"
+  TIME_POLICY="\"$POLICY_ID\""
+fi
+
+# RefundVault is initialized by its constructor, so the arguments go to deploy.
+VAULT_INIT=$(printf '{"merchant":"%s","token":"%s","time_policy":%s,"vdf_policy":null,"fee_bps":0,"fee_recipient":null,"refund_window":%s,"deadline":0,"vdf_delay":0}' \
+  "$DEPLOYER" "$TOKEN" "$TIME_POLICY" "$REFUND_WINDOW_LEDGERS")
+
 echo "🚢 Deploying RefundVault..."
 VAULT_ID=$(stellar contract deploy \
   --wasm "$VAULT_WASM" \
-  --source "$IDENTITY" --network "$NETWORK" 2>/dev/null | tail -n 1)
+  --source "$IDENTITY" --network "$NETWORK" \
+  -- --init "$VAULT_INIT" | tail -n 1)
 echo "   RefundVault: $VAULT_ID"
-
-echo "⚙️  Initializing ReceiptAnchor..."
-stellar contract invoke --id "$ANCHOR_ID" --source "$IDENTITY" --network "$NETWORK" \
-  -- initialize --merchant "$DEPLOYER"
-
-echo "⚙️  Initializing RefundVault..."
-stellar contract invoke --id "$VAULT_ID" --source "$IDENTITY" --network "$NETWORK" \
-  -- initialize --merchant "$DEPLOYER" --token "$TOKEN" \
-  --refund_window_ledgers "$REFUND_WINDOW_LEDGERS"
 
 # ---------------------------------------------------------------------------
 # Record deployment metadata
@@ -393,6 +445,9 @@ RECEIPT_ANCHOR_VERSION=$ANCHOR_VERSION
 RECEIPT_ANCHOR_WASM_HASH=$ANCHOR_HASH
 REFUND_VAULT_VERSION=$VAULT_VERSION
 REFUND_VAULT_WASM_HASH=$VAULT_HASH
+RECEIPT_SHARD_WASM_HASH=$SHARD_WASM_HASH
+REFUND_POLICY_TIME_ID=$POLICY_ID
+REFUND_POLICY_TIME_WASM_HASH=$POLICY_HASH
 EOF
 
 echo ""
@@ -410,26 +465,25 @@ echo "          https://stellar.expert/explorer/$NETWORK/contract/$VAULT_ID"
 # ---------------------------------------------------------------------------
 if [ "$NETWORK" = "pubnet" ]; then
   echo ""
-  echo "🔍 Verifying deployed contract metadata..."
+  echo "🔍 Verifying deployed contract code..."
   verify_ok=true
+  fetched=$(mktemp)
 
-  echo -n "   ReceiptAnchor version: "
-  anchor_meta_version=$(stellar contract invoke --id "$ANCHOR_ID" --network "$NETWORK" \
-    --source "$IDENTITY" -- get_version 2>/dev/null || echo "UNKNOWN")
-  echo "$anchor_meta_version"
-  if [ "$anchor_meta_version" != "$ANCHOR_VERSION" ]; then
-    echo "   ⚠️  Version mismatch! Expected $ANCHOR_VERSION, got $anchor_meta_version" >&2
-    verify_ok=false
-  fi
-
-  echo -n "   RefundVault version:   "
-  vault_meta_version=$(stellar contract invoke --id "$VAULT_ID" --network "$NETWORK" \
-    --source "$IDENTITY" -- get_version 2>/dev/null || echo "UNKNOWN")
-  echo "$vault_meta_version"
-  if [ "$vault_meta_version" != "$VAULT_VERSION" ]; then
-    echo "   ⚠️  Version mismatch! Expected $VAULT_VERSION, got $vault_meta_version" >&2
-    verify_ok=false
-  fi
+  # The contracts export no version getter, so compare the code on chain with
+  # the artifact that was confirmed above.
+  for entry in "ReceiptAnchor:$ANCHOR_ID:$ANCHOR_HASH" "RefundVault:$VAULT_ID:$VAULT_HASH"; do
+    IFS=: read -r name id expected <<<"$entry"
+    actual="UNKNOWN"
+    if stellar contract fetch --id "$id" --network "$NETWORK" --out-file "$fetched"; then
+      actual=$(sha256_of "$fetched")
+    fi
+    echo "   $name wasm hash: $actual"
+    if [ "$actual" != "$expected" ]; then
+      echo "   ⚠️  Code mismatch! Expected $expected, got $actual" >&2
+      verify_ok=false
+    fi
+  done
+  rm -f "$fetched"
 
   if [ "$verify_ok" = false ]; then
     echo "" >&2
@@ -438,7 +492,7 @@ if [ "$NETWORK" = "pubnet" ]; then
     exit 1
   fi
 
-  echo "✅ Deployed contract versions match source"
+  echo "✅ Deployed contract code matches the built artifacts"
   echo ""
   echo "==========================================================="
   echo "✅ PUBNET DEPLOYMENT VERIFIED"
