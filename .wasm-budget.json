@@ -11,5 +11,9 @@
   "stream_vault": 39000,
   "upto_authorization": 40000,
   "treasury": 130000,
-  "cross_chain": 130000
+  "cross_chain": 130000,
+  "accensa_insurance": 18000,
+  "accensa_oracle": 9000,
+  "accensa_privacy": 23000,
+  "accensa_reputation": 30000
 }

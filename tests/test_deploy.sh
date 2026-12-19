@@ -78,9 +78,10 @@ CURLMOCK
   eval "$(sed -n '/^probe_pubnet_network()/,/^}/p' "$SCRIPT")"
   eval "$(sed -n '/^validate_pubnet_network()/,/^}/p' "$SCRIPT")"
   eval "$(sed -n '/^validate_pubnet_artifacts()/,/^}/p' "$SCRIPT")"
+  eval "$(sed -n '/^compute_artifact_hashes()/,/^}/p' "$SCRIPT")"
   eval "$(sed -n '/^parse_args()/,/^# ----/p' "$SCRIPT" | head -n -1)"
   eval "$(sed -n '/^validate_pubnet()/,/^# ----/p' "$SCRIPT" | head -n -1)"
-  export -f sha256_of is_checksum_valid_contract_id validate_pubnet_config probe_pubnet_network validate_pubnet_network validate_pubnet_artifacts parse_args validate_pubnet
+  export -f sha256_of is_checksum_valid_contract_id validate_pubnet_config probe_pubnet_network validate_pubnet_network validate_pubnet_artifacts compute_artifact_hashes parse_args validate_pubnet
 
   NETWORK="testnet"
   IDENTITY="deployer"
@@ -315,8 +316,37 @@ echo "hello world" > "$TEST_FILE"
 HASH=$(sha256_of "$TEST_FILE")
 EXPECTED="a948904f2f0f479b8f8197694b30184b0d2ed1c1cd2a1ec0fb85d299a192a447"
 assert_eq "$EXPECTED" "$HASH" "sha256_of computes correct hash"
-HASH_ALT=$(PATH=/nonexistent sha256_of "$TEST_FILE")
-assert_eq "unknown" "$HASH_ALT" "sha256_of returns unknown without sha256 tool"
+# Without a hash tool there is no digest, so sha256_of prints nothing and
+# fails; it used to print the placeholder "unknown", which the deploy flow
+# then recorded as if it were a hash (#1174).
+if HASH_ALT=$(PATH=/nonexistent sha256_of "$TEST_FILE" 2>/dev/null); then STATUS=0; else STATUS=$?; fi
+assert_eq "" "$HASH_ALT" "sha256_of prints no hash without a sha256 tool"
+assert_eq "1" "$STATUS" "sha256_of fails without a sha256 tool"
+if HASH_ALT=$(sha256_of "$MOCK_TMPDIR/does-not-exist.wasm" 2>/dev/null); then STATUS=0; else STATUS=$?; fi
+assert_eq "" "$HASH_ALT" "sha256_of prints no hash for a missing file"
+assert_eq "1" "$STATUS" "sha256_of fails for a missing file"
+
+echo ""
+echo "--- compute_artifact_hashes: a missing hash never reaches deploy ---"
+setup
+assert_exit_zero "both artifact hashes are computed" bash -c 'ANCHOR_WASM="$1" VAULT_WASM="$2" compute_artifact_hashes' _ "$ANCHOR_WASM" "$VAULT_WASM"
+assert_output_contains "cannot compute the SHA-256" "no hash tool stops the deploy before upload" bash -c 'PATH=/nonexistent; ANCHOR_WASM="$1" VAULT_WASM="$2" compute_artifact_hashes' _ "$ANCHOR_WASM" "$VAULT_WASM"
+rm -f "$VAULT_WASM"
+assert_output_contains "cannot compute the SHA-256 of $VAULT_WASM" "missing vault artifact stops the deploy" bash -c 'ANCHOR_WASM="$1" VAULT_WASM="$2" compute_artifact_hashes' _ "$ANCHOR_WASM" "$VAULT_WASM"
+
+setup
+ANCHOR_HASH=""
+assert_output_contains "artifact hash is unknown or invalid" "empty anchor hash rejected" bash -c 'ANCHOR_WASM="$1" VAULT_WASM="$2" ANCHOR_HASH="$3" VAULT_HASH="$4" validate_pubnet_artifacts' _ "$ANCHOR_WASM" "$VAULT_WASM" "$ANCHOR_HASH" "$VAULT_HASH"
+
+echo ""
+echo "--- deploy.sh: hashing runs before any deploy command ---"
+HASH_LINE=$(grep -n '^if ! compute_artifact_hashes; then' "$SCRIPT" | cut -d: -f1)
+DEPLOY_LINE=$(grep -n 'stellar contract deploy' "$SCRIPT" | head -n 1 | cut -d: -f1)
+if [ -n "$HASH_LINE" ] && [ -n "$DEPLOY_LINE" ] && [ "$HASH_LINE" -lt "$DEPLOY_LINE" ]; then
+  pass "compute_artifact_hashes gates the script before the first stellar contract deploy"
+else
+  fail "compute_artifact_hashes gates the script before the first stellar contract deploy" "hash check (line ${HASH_LINE:-none}) before deploy (line ${DEPLOY_LINE:-none})" "not in that order"
+fi
 
 echo ""
 echo "==========================================================="
