@@ -9,5 +9,7 @@
   "receipt_shard": 56000,
   "state_channel": 106000,
   "stream_vault": 39000,
-  "upto_authorization": 40000
+  "upto_authorization": 40000,
+  "treasury": 130000,
+  "cross_chain": 130000
 }

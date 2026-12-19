@@ -10,7 +10,8 @@ description = "Cross-chain bridging and Wormhole VAA state proof verification fo
 workspace = true
 
 [lib]
-crate-type = ["rlib"]
+name = "cross_chain"
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 soroban-sdk = { workspace = true }
