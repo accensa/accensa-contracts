@@ -9,6 +9,13 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
+- **`refund-vault` (issue #1052):** `sweep_dust` now validates all read-only preconditions before taking the reentrancy lock, and releases it right after the token transfer, so early error returns cannot leave the vault locked.
+
+- **`state-channel` (issue #1053):** `verify_signatures` now rejects empty signer slices with `Error::InvalidSignature` instead of succeeding vacuously.
+
+- **`multisig-account` (issue #1054):** `DEFAULT_TIMELOCK_DELAY` is corrected to 34,560 ledgers (48 hours at ~5s/ledger), and cancelling an already-expired queued transaction now returns `Error::TimelockExpired` (code 19).
+
+- **`refund-policy-time` (issue #1055):** `determine_refund_state` now uses saturating additions for its grace-period and cooldown thresholds, so timestamps near `u64::MAX` expire instead of overflowing.
 - **`common` (issue #1070):** expand the `constant_time_eq` rustdoc with the exact length timing bound (work is linear in `max(a.len(), b.len())`, so secret lengths leak through time and gas) and fixed-width caller guidance; add `docs/CONSTANT_TIME_AUDIT.md` auditing all comparison sites under `contracts/`. No algorithm change.
 
 - **`receipt-anchor` (issue #1069):** expose `incremental_merkle::compute_root` publicly and add `tests/incremental_merkle_parity.rs`, a property suite proving the incremental root matches the ADR-001 batch root and `merkle::fold_proof` for every count 1..=35 and for randomized odd leaf counts.

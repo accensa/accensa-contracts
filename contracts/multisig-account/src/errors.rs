@@ -43,4 +43,7 @@ pub enum Error {
     DuplicateSignerAddition = 16,
     SignerAddRemoveConflict = 17,
     ZeroSignerAddress = 18,
+    /// The timelock period has already elapsed, so the queued transaction
+    /// can no longer be cancelled.
+    TimelockExpired = 19,
 }
