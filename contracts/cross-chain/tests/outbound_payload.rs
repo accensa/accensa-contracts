@@ -5,7 +5,7 @@
 extern crate std;
 
 use accensa_common::{events::PROTOCOL, Error};
-use accensa_cross_chain::{
+use cross_chain::{
     outbound::{execute_withdrawal_to_evm, OutboundBridgePayload, BRIDGE_TOPIC, WITHDRAW_ACTION},
     CrossChainBridge, CrossChainBridgeClient, EvmAddress,
 };

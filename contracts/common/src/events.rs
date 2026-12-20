@@ -62,6 +62,16 @@ pub mod modules {
     pub fn auth() -> Symbol {
         symbol_short!("auth")
     }
+    /// Module topic for stream vaults: the `stream` short symbol, second
+    /// element of the `[Protocol, Module, Action]` tuple. Infallible, takes no arguments.
+    pub fn stream() -> Symbol {
+        symbol_short!("stream")
+    }
+    /// Module topic for refund policies: the `policy` short symbol, second
+    /// element of the `[Protocol, Module, Action]` tuple. Infallible, takes no arguments.
+    pub fn policy() -> Symbol {
+        symbol_short!("policy")
+    }
 }
 
 /// Standard action symbols for contract mutations.
@@ -316,7 +326,7 @@ pub fn emit_channel_state(
 mod tests {
     use super::*;
     use soroban_sdk::{
-        contract, contractimpl,
+        contract, contractimpl, symbol_short,
         testutils::{Address as _, Events, Ledger},
         vec, Address, BytesN, Env, IntoVal, Symbol,
     };
@@ -481,6 +491,15 @@ mod tests {
                 )
             ]
         );
+    }
+
+    #[test]
+    fn test_stream_and_policy_module_symbols() {
+        let env = Env::default();
+        assert_eq!(modules::stream(), symbol_short!("stream"));
+        assert_eq!(modules::policy(), symbol_short!("policy"));
+        assert_eq!(modules::stream(), Symbol::new(&env, "stream"));
+        assert_eq!(modules::policy(), Symbol::new(&env, "policy"));
     }
 
     #[test]

@@ -10,6 +10,13 @@ on:
     # the single most expensive trigger in the repo.
     types: [ opened, synchronize, reopened ]
 
+# Workflow-level concurrency (issue #1048): a newer push to the same branch
+# supersedes the in-flight run so redundant WASM builds and test runs do not
+# keep burning runners. Main pushes are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 # One job. `main` has no required status checks (protection exists but
 # `required_status_checks` is empty), so today a PR carries nine lines and the
 # merge can proceed with any of them red. What this file does NOT change:
@@ -105,6 +112,11 @@ jobs:
         # `upload_contract_wasm` because a contract code ledger entry is capped
         # at 131072 B.
         run: bash scripts/optimize_wasm.sh
+
+      - name: Deploy script arguments match the contracts
+        # Offline: runs deploy.sh against a stand-in `stellar` and compares each
+        # deploy and invoke with the specs in the wasm built above.
+        run: bash scripts/check_deploy_args.sh
 
       - name: clippy
         run: cargo clippy --locked --all-targets -- -D warnings

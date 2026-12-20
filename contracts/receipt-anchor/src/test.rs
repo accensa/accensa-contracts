@@ -2491,3 +2491,14 @@ fn anchor_batch_zk_rejects_zeroed_points_and_state_root() {
         Err(Ok(Error::InvalidProof))
     );
 }
+
+/// #1138: `deploy.sh` compares this with the version in Cargo.toml, so it must
+/// be exactly the package version.
+#[test]
+fn get_version_reports_the_package_version() {
+    let (env, client, _merchant) = setup();
+    assert_eq!(
+        client.get_version(),
+        soroban_sdk::String::from_str(&env, env!("CARGO_PKG_VERSION"))
+    );
+}

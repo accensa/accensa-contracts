@@ -347,9 +347,11 @@ impl Reputation {
 
         credit_score::store(&env, &buyer, &record);
         env.storage().persistent().set(&escrow_key, &buyer);
-        env.storage()
-            .persistent()
-            .extend_ttl(&escrow_key, 100, 518_400);
+        env.storage().persistent().extend_ttl(
+            &escrow_key,
+            accensa_common::storage::DEFAULT_TTL_LOW_WATER,
+            accensa_common::storage::DEFAULT_TTL_BUMP,
+        );
 
         CreditUpdatedEvent {
             buyer: buyer.clone(),
