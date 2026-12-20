@@ -40,7 +40,7 @@ pub enum Error {
     /// `cap` plus its slippage tolerance does not fit in an `i128`.
     AmountOverflow = 12,
     /// A dormancy cancellation was attempted before the authorization's
-    /// `expiry + inactivity_timeout` had passed (issue #435).
+    /// `created_ledger + inactivity_timeout` had passed (issue #435).
     NotInactive = 13,
     /// An authorization has not expired yet and cannot be pruned.
     NotExpired = 14,
