@@ -71,7 +71,12 @@ case "$1 $2" in
     echo "$name" >"$work/ids/ID_${name%.wasm}"
     echo "ID_${name%.wasm}"
     ;;
-  "contract invoke") record "$@" ;;
+  "contract invoke")
+    record "$@"
+    case " $* " in
+      *" get_version "*) echo '"0.3.0"' ;;
+    esac
+    ;;
   "contract fetch")
     id=$(value_of --id "$@")
     cp "target/wasm32v1-none/release/$(cat "$work/ids/$id")" "$(value_of --out-file "$@")"
