@@ -154,7 +154,10 @@ _write_dirty_git() {
   cat > "$MOCK_GIT_DIR/git" <<'GITMOCK'
 #!/bin/bash
 case "$1" in
-  diff) exit 1 ;;
+  diff)
+    if [ "${2:-}" = "--cached" ]; then exit 0; fi
+    exit 1
+    ;;
   rev-parse)
     case "${2:-}" in
       --abbrev-ref) echo "main" ;;
@@ -251,17 +254,17 @@ assert_exit_zero "clean tree + main branch + valid pubnet config passes" validat
 setup
 _write_dirty_git
 NETWORK="pubnet"
-assert_output_contains "Working tree has uncommitted changes" "dirty working tree rejected" bash -c 'NETWORK=pubnet validate_pubnet'
+assert_output_contains "Working tree has uncommitted changes" "dirty working tree rejected" bash -c 'NETWORK=pubnet TOKEN="$1" REFUND_WINDOW_LEDGERS="$2" OUT_DIR="$3" validate_pubnet' _ "$TOKEN" "$REFUND_WINDOW_LEDGERS" "$OUT_DIR"
 
 setup
 _write_wrong_branch_git
 NETWORK="pubnet"
-assert_output_contains "Current branch is 'feature/my-branch', not 'main'" "non-main branch rejected" bash -c 'NETWORK=pubnet validate_pubnet'
+assert_output_contains "Current branch is 'feature/my-branch', not 'main'" "non-main branch rejected" bash -c 'NETWORK=pubnet TOKEN="$1" REFUND_WINDOW_LEDGERS="$2" OUT_DIR="$3" validate_pubnet' _ "$TOKEN" "$REFUND_WINDOW_LEDGERS" "$OUT_DIR"
 
 setup
 _write_no_head_git
 NETWORK="pubnet"
-assert_output_contains "Cannot determine commit SHA" "cannot determine commit SHA rejected" bash -c 'NETWORK=pubnet validate_pubnet'
+assert_output_contains "Cannot determine commit SHA" "cannot determine commit SHA rejected" bash -c 'NETWORK=pubnet TOKEN="$1" REFUND_WINDOW_LEDGERS="$2" OUT_DIR="$3" validate_pubnet' _ "$TOKEN" "$REFUND_WINDOW_LEDGERS" "$OUT_DIR"
 
 echo ""
 echo "--- pubnet placeholders ---"
