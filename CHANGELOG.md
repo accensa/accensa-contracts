@@ -9,6 +9,14 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
+- **`state-channel` (issue #1189):** `mutual_close` is refused with `Error::InsufficientChannelBalance` while an HTLC hop or hashlock payment is pending, so reserved escrow cannot be split before it is resolved.
+
+- **`state-channel` (issue #1184):** `set_watchtower_bounty` now requires that a counter-proof can still be filed: a `Closed` or `Disputed` channel whose dispute window has passed returns `Error::ChallengeExpired`.
+
+- **WASM budget (issue #1185):** `refund_vault` budget lowered from 145,000 bytes, above the 130,971-byte deploy limit, to 100,000. CI measured the optimized wasm at 95,246 bytes on `main`.
+
+- **`upto-authorization` (issue #1183):** the `Error::NotInactive` documentation names `created_ledger + inactivity_timeout`, the rule `cancel_inactive_escrow` applies.
+
 - **`receipt-anchor` (issue #1128):** The always-on receipt event schema test (`event_specs.rs`) now actually asserts the canonical `(receipt, action, anchor_id)` topic tuple and the full typed data map for both the `anchor` and `prune` events, and is wired into the test build. It previously asserted nothing and was never compiled.
 
 - **`oracle` (issue #1135):** `set_round_data` now rejects a round whose `updated_at` is ahead of the current ledger with the new `Error::FutureRound` (code 8). A future-dated round otherwise read as perpetually fresh, freezing the feed on one answer. Read-path staleness arithmetic is unchanged.
