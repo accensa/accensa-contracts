@@ -23,6 +23,7 @@
 //! redirected by the keeper either.
 
 use crate::{require_admin, require_initialized, DataKey, Error};
+use accensa_common::reentrancy::ReentrancyGuard;
 use soroban_sdk::{contractclient, contractevent, contracttype, token, Address, Env};
 
 /// Minimal DEX router interface the buyback trades against.
@@ -157,46 +158,51 @@ pub(crate) fn execute(env: &Env, amount_in: i128, min_amount_out: i128) -> Resul
         return Err(Error::BuybackSlippageExceeded);
     }
 
-    let contract = env.current_contract_address();
-    let fee_client = token::Client::new(env, &config.fee_token);
-    if fee_client.balance(&contract) < amount_in {
-        return Err(Error::InsufficientBuybackFloat);
-    }
+    ReentrancyGuard::acquire(env).map_err(|_| Error::ReentrancyBlocked)?;
+    let result = (|| -> Result<i128, Error> {
+        let contract = env.current_contract_address();
+        let fee_client = token::Client::new(env, &config.fee_token);
+        if fee_client.balance(&contract) < amount_in {
+            return Err(Error::InsufficientBuybackFloat);
+        }
 
-    // Observe the governance-token balance before the swap so we can measure
-    // what the router actually delivered (the DEX is untrusted).
-    let gov_client = token::Client::new(env, &config.governance_token);
-    let before_out = gov_client.balance(&contract);
+        // Observe the governance-token balance before the swap so we can measure
+        // what the router actually delivered (the DEX is untrusted).
+        let gov_client = token::Client::new(env, &config.governance_token);
+        let before_out = gov_client.balance(&contract);
 
-    // Push the fees to the router, then ask it to swap on our behalf.
-    fee_client.transfer(&contract, &config.router, &amount_in);
-    let amount_out = DexRouterClient::new(env, &config.router).swap(
-        &config.fee_token,
-        &config.governance_token,
-        &amount_in,
-        &min_amount_out,
-        &contract,
-    );
-    let received = gov_client.balance(&contract) - before_out;
+        // Push the fees to the router, then ask it to swap on our behalf.
+        fee_client.transfer(&contract, &config.router, &amount_in);
+        let amount_out = DexRouterClient::new(env, &config.router).swap(
+            &config.fee_token,
+            &config.governance_token,
+            &amount_in,
+            &min_amount_out,
+            &contract,
+        );
+        let received = gov_client.balance(&contract) - before_out;
 
-    // Re-check the untrusted router's result against the slippage floor and
-    // its own claim: reject when the delivery is below the floor or below the
-    // router's report.
-    if received < min_amount_out || received < amount_out {
-        return Err(Error::BuybackSlippageExceeded);
-    }
+        // Re-check the untrusted router's result against the slippage floor and
+        // its own claim: reject when the delivery is below the floor or below the
+        // router's report.
+        if received < min_amount_out || received < amount_out {
+            return Err(Error::BuybackSlippageExceeded);
+        }
 
-    gov_client.transfer(&contract, &config.burn_address, &received);
+        gov_client.transfer(&contract, &config.burn_address, &received);
 
-    BuybackExecutedEvent {
-        governance_token: config.governance_token,
-        amount_in,
-        amount_out: received,
-        burn_address: config.burn_address,
-    }
-    .publish(env);
+        BuybackExecutedEvent {
+            governance_token: config.governance_token,
+            amount_in,
+            amount_out: received,
+            burn_address: config.burn_address,
+        }
+        .publish(env);
 
-    Ok(received)
+        Ok(received)
+    })();
+    ReentrancyGuard::release(env);
+    result
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────

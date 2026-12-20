@@ -54,14 +54,10 @@ Both postures are security choices, not omissions: see
 
 ## Enforced Invariants & Test Coverage Mapping
 
-Enforced invariants, each covered by a test. The matrix covering 8 of the 17
-deployable contracts in the workspace (`RefundVault`, `ReceiptAnchor`,
-`Governance`, `MultisigAccount`, `UptoAuthorization`, `CrossChain`,
-`StreamVault`, `Treasury`) lives in
-[`docs/INVARIANTS_INDEX.md`](docs/INVARIANTS_INDEX.md); the remaining 9
-deployable contracts (`InsurancePool`, `Oracle`, `Privacy`, `ReceiptShard`,
-`RefundPolicyTime`, `RefundPolicyVdf`, `RefundVaultFactory`, `Reputation`,
-`StateChannel`) are not yet indexed there. The two original x402 contracts are
+Enforced invariants, each covered by a test. The index of all 17
+deployable contracts in the workspace (eight in more depth, the other nine with
+one key invariant each) lives in
+[`docs/INVARIANTS_INDEX.md`](docs/INVARIANTS_INDEX.md). The two original x402 contracts are
 summarised here:
 
 - **No double refunds** — a `payment_ref` can only be refunded once (`AlreadyRefunded`).

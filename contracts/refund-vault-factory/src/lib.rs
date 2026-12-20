@@ -18,11 +18,11 @@
 
 #![no_std]
 
-mod fee;
+pub mod fee;
 use accensa_common::VaultInit;
 use soroban_sdk::{
-    contract, contracterror, contractevent, contractimpl, symbol_short, xdr::ToXdr, Address,
-    BytesN, ContractExecutable, Env, Symbol, Vec,
+    contract, contracterror, contractevent, contractimpl, contracttype, symbol_short, xdr::ToXdr,
+    Address, BytesN, ContractExecutable, Env, Symbol, Vec,
 };
 
 pub mod tvl;
@@ -31,7 +31,6 @@ pub(crate) const KEY_ADMIN: Symbol = symbol_short!("admin");
 pub(crate) const KEY_VAULT_WASM: Symbol = symbol_short!("vwasm");
 pub(crate) const KEY_TIME: Symbol = symbol_short!("time");
 pub(crate) const KEY_VDF: Symbol = symbol_short!("vdf");
-pub(crate) const KEY_VAULTS: Symbol = symbol_short!("vaults");
 pub(crate) const KEY_NEXT_SALT: Symbol = symbol_short!("nsalt");
 pub(crate) const KEY_INITED: Symbol = symbol_short!("inited");
 
@@ -61,6 +60,18 @@ pub enum Error {
     /// The merchant attempted to deploy with a pre-emptive salt collision.
     SaltCollision = 5,
     FeeExceedsHardcap = 6,
+    /// A checked fee calculation would overflow.
+    MathOverflow = 7,
+}
+
+/// Storage keys for the index-based vault registry (issue #1063).
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DataKey {
+    /// Number of vaults deployed by the factory so far.
+    VaultCount,
+    /// Address of the vault at the given zero-based index.
+    Vault(u32),
 }
 
 /// Factory contract that deploys policy-bounded refund vault instances for merchants.
@@ -164,13 +175,13 @@ impl RefundVaultFactory {
             .with_current_contract(salt)
             .deploy_contract(ContractExecutable::Wasm(wasm_hash), (vault_init,));
 
-        let mut vaults: Vec<Address> = env
-            .storage()
+        let count = vault_count(&env);
+        env.storage()
             .persistent()
-            .get(&KEY_VAULTS)
-            .unwrap_or_else(|| Vec::new(&env));
-        vaults.push_back(vault.clone());
-        env.storage().persistent().set(&KEY_VAULTS, &vaults);
+            .set(&DataKey::Vault(count), &vault);
+        env.storage()
+            .persistent()
+            .set(&DataKey::VaultCount, &(count + 1));
 
         VaultDeployedEvent {
             merchant: init.merchant.clone(),
@@ -234,10 +245,30 @@ impl RefundVaultFactory {
     }
 
     pub fn get_vaults(env: Env) -> Vec<Address> {
-        env.storage()
-            .persistent()
-            .get::<_, Vec<Address>>(&KEY_VAULTS)
-            .unwrap_or_else(|| Vec::new(&env))
+        let count = vault_count(&env);
+        Self::get_vaults_paginated(env, 0, count)
+    }
+
+    /// Returns up to `limit` tracked vaults starting at zero-based index `start`.
+    /// Reads only the requested index-keyed entries; returns an empty vector
+    /// when `start` is at or beyond the vault count.
+    pub fn get_vaults_paginated(env: Env, start: u32, limit: u32) -> Vec<Address> {
+        let mut vaults = Vec::new(&env);
+        let count = vault_count(&env);
+        if limit == 0 || start >= count {
+            return vaults;
+        }
+        let end = start.saturating_add(limit).min(count);
+        for index in start..end {
+            if let Some(vault) = env
+                .storage()
+                .persistent()
+                .get::<_, Address>(&DataKey::Vault(index))
+            {
+                vaults.push_back(vault);
+            }
+        }
+        vaults
     }
 
     /// Returns the monotonic counter used to derive deterministic deployment salts.
@@ -346,11 +377,22 @@ fn next_salt(env: &Env, merchant: &Address) -> BytesN<32> {
 /// reject merchant-supplied salts whose derived address aliases an existing
 /// vault (the `SaltCollision` guard).
 fn is_tracked_vault(env: &Env, address: &Address) -> bool {
+    let count = vault_count(env);
+    (0..count).any(|index| {
+        env.storage()
+            .persistent()
+            .get::<_, Address>(&DataKey::Vault(index))
+            .as_ref()
+            == Some(address)
+    })
+}
+
+/// Number of vaults recorded in index-keyed storage.
+pub(crate) fn vault_count(env: &Env) -> u32 {
     env.storage()
         .persistent()
-        .get::<_, Vec<Address>>(&KEY_VAULTS)
-        .map(|vaults| vaults.contains(address))
-        .unwrap_or(false)
+        .get(&DataKey::VaultCount)
+        .unwrap_or(0)
 }
 
 // Tier A soroban-budget-assert gates. Compiled only when the `budget-assert`

@@ -1,18 +1,18 @@
 # Invariants Index
 
 A single map from each contract's enforced invariants to the code path that
-enforces them and the test that covers them. This index currently covers **8 of
-the 17 deployable contracts** in `contracts/`: the two original x402 contracts
-(`RefundVault`, `ReceiptAnchor`, also summarised in the
-[README](../README.md#enforced-invariants--test-coverage-mapping)) plus six
-additional production contracts (`Governance`, `MultisigAccount`,
-`UptoAuthorization`, `CrossChain`, `StreamVault`, `Treasury`).
+enforces them and the test that covers them. This index covers **all 17
+deployable contracts** in `contracts/`, to different depths:
 
-**Uncovered deployable contracts (9):** `InsurancePool` (`insurance`), `Oracle`
-(`oracle`), `Privacy` (`privacy`), `ReceiptShard` (`receipt-shard`),
-`RefundPolicyTime` (`refund-policy-time`), `RefundPolicyVdf`
-(`refund-policy-vdf`), `RefundVaultFactory` (`refund-vault-factory`),
-`Reputation` (`reputation`), and `StateChannel` (`state-channel`).
+- **Broader coverage (8):** `RefundVault`, `ReceiptAnchor` (also summarised in
+  the [README](../README.md#enforced-invariants--test-coverage-mapping)),
+  `Governance`, `MultisigAccount`, `UptoAuthorization`, `CrossChain`,
+  `StreamVault` and `Treasury`.
+- **One key invariant each (9):** `InsurancePool`, `Oracle`, `Privacy`,
+  `ReceiptShard`, `RefundPolicyTime`, `RefundPolicyVdf`,
+  `RefundVaultFactory`, `Reputation` and `StateChannel`, listed under
+  [Further contracts](#further-contracts). These rows are a starting point, not
+  an audit of the contract.
 
 **Non-deployable workspace crates (2):** `accensa-common` (`common`) and
 `testutils` are shared library / test-support crates rather than standalone
@@ -99,10 +99,27 @@ See the README matrix for the full list. Summary:
 
 | Invariant | Enforcement path | Test reference |
 |---|---|---|
-| Initialization is single-shot; configuration and portfolio actions are admin-only | `initialize`, admin setters | `contracts/treasury/src/test.rs` -> `double_initialization_is_rejected`, `only_the_admin_can_create_schedules`, `only_the_admin_can_touch_the_portfolio` |
-| A vesting schedule never pays out more than its total, and nothing is claimable before the cliff | `vesting`, `claim_vested` | `contracts/treasury/src/test.rs` -> `one_schedule_never_pays_out_more_than_its_total`, `nothing_can_be_claimed_before_the_cliff` |
-| A beneficiary has at most one schedule; degenerate schedules are rejected | `add_schedule` | `contracts/treasury/src/test.rs` -> `a_beneficiary_cannot_have_two_schedules`, `invalid_schedules_are_rejected` |
-| Only whitelisted strategies receive allocations; allocations sum to 100%; a strategy holding funds cannot be revoked | `strategies` | `contracts/treasury/src/strategies_test.rs` -> `only_whitelisted_strategies_can_be_allocated`, `allocations_must_sum_to_one_hundred_percent`, `a_strategy_holding_funds_cannot_be_revoked` |
-| Recalls cannot exceed deployed principal | `recall_strategy` | `contracts/treasury/src/strategies_test.rs` -> `recalls_beyond_the_deployed_principal_are_rejected` |
-| Liquidation and buyback fail closed when unconfigured and enforce the oracle/slippage floor | `liquidation`, `buyback` | `contracts/treasury/src/liquidation_test.rs` -> `liquidation_before_configuration_fails_closed`, `a_swap_below_the_oracle_floor_is_rejected`; `contracts/treasury/src/buyback_test.rs` -> `buyback_reverts_when_slippage_floor_is_not_met` |
-| The yield accumulator is monotonically increasing and a checkpoint prevents double-claiming | `distribution` | `contracts/treasury/src/distribution_test.rs` -> `accumulator_is_monotonically_increasing`, `checkpoint_prevents_double_claiming` |
+| Initialization is single-shot; configuration and portfolio actions are admin-only | `initialize`, admin setters | `treasury/src/test.rs` -> `double_initialization_is_rejected`, `only_the_admin_can_create_schedules`, `only_the_admin_can_touch_the_portfolio` |
+| A vesting schedule never pays out more than its total, and nothing is claimable before the cliff | `vesting`, `claim_vested` | `treasury/src/test.rs` -> `one_schedule_never_pays_out_more_than_its_total`, `nothing_can_be_claimed_before_the_cliff` |
+| A beneficiary has at most one schedule; degenerate schedules are rejected | `add_schedule` | `treasury/src/test.rs` -> `a_beneficiary_cannot_have_two_schedules`, `invalid_schedules_are_rejected` |
+| Only whitelisted strategies receive allocations; allocations sum to 100%; a strategy holding funds cannot be revoked | `strategies` | `treasury/src/strategies_test.rs` -> `only_whitelisted_strategies_can_be_allocated`, `allocations_must_sum_to_one_hundred_percent`, `a_strategy_holding_funds_cannot_be_revoked` |
+| Recalls cannot exceed deployed principal | `recall_strategy` | `treasury/src/strategies_test.rs` -> `recalls_beyond_the_deployed_principal_are_rejected` |
+| Liquidation and buyback fail closed when unconfigured and enforce the oracle/slippage floor | `liquidation`, `buyback` | `treasury/src/liquidation_test.rs` -> `liquidation_before_configuration_fails_closed`, `a_swap_below_the_oracle_floor_is_rejected`; `treasury/src/buyback_test.rs` -> `buyback_reverts_when_slippage_floor_is_not_met` |
+| The yield accumulator is monotonically increasing and a checkpoint prevents double-claiming | `distribution` | `treasury/src/distribution_test.rs` -> `accumulator_is_monotonically_increasing`, `checkpoint_prevents_double_claiming` |
+
+## Further contracts
+
+One enforced invariant for each. A contract listed here may enforce others that
+are not yet indexed.
+
+| Contract | Invariant | Enforcement path | Test reference |
+|---|---|---|---|
+| InsurancePool | A borrower cannot borrow more than their supplied collateral (`ExceedsCollateral`) | `borrow` | `insurance/src/test.rs` -> `test_borrow_rejects_exceeds_collateral` |
+| Oracle | Round ids must strictly increase; a repeated or older round is rejected (`StaleRoundId`) | `set_round_data` | `oracle/src/test.rs` -> `monotonic_round_ids_enforced` |
+| Privacy | A stealth deposit can be claimed only once (`DepositNotFound` on replay) | `stealth_claim` | `privacy/src/stealth.rs` -> `a_deposit_is_spent_once` |
+| ReceiptShard | A shard with live records cannot be decommissioned | `decommission` | `receipt-shard/src/consolidation_test.rs` -> `decommission_requires_empty_shard` |
+| RefundPolicyTime | A claim outside the refund window is rejected (`WindowExpired`) | `evaluate` | `refund-policy-time/src/test.rs` -> `rejects_claim_outside_window` |
+| RefundPolicyVdf | A fallback dispute settles at most once (`DisputeClosed`) | `settle_fallback_dispute` | `refund-policy-vdf/src/fallback.rs` -> `oracle_settles_a_dispute_exactly_once` |
+| RefundVaultFactory | A participant vault's address is bound to the buyer, the merchant and their order | `deploy_for_participants` (`participant_salt`) | `refund-vault-factory/src/deploy.rs` -> `participant_salt_depends_on_both_parties_and_order` |
+| Reputation | A dispute id counts towards an arbitrator's badge at most once (`DisputeAlreadyRecorded`) | `record_resolution` | `reputation/src/badges_test.rs` -> `duplicate_dispute_id_rejected` |
+| StateChannel | A mutual close must split exactly the escrowed amount (`ExceedsPayment`) | `mutual_close` | `state-channel/src/close_test.rs` -> `split_must_add_up_to_the_escrow` |
