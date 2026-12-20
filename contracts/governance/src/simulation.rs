@@ -198,7 +198,7 @@ pub(crate) fn propose_with_simulation(
     // Membership, same as `propose`.
     env.storage()
         .persistent()
-        .get::<_, u64>(&DataKey::MemberDeposit(proposer.clone()))
+        .get::<_, i128>(&DataKey::MemberDeposit(proposer.clone()))
         .ok_or(Error::NotAMember)?;
 
     let cfg = config(env);
@@ -386,7 +386,7 @@ mod tests {
         let m1 = Address::generate(&env);
         let m2 = Address::generate(&env);
         let members = Vec::from_array(&env, [m1.clone(), m2.clone()]);
-        let deposits = Vec::from_array(&env, [1u64, 1u64]);
+        let deposits = Vec::from_array(&env, [1i128, 1i128]);
         let gov_id = env.register(Governance, (members, deposits, 6000u32, 100u32));
         let gov = GovernanceClient::new(&env, &gov_id);
 
@@ -569,7 +569,7 @@ mod tests {
         env.mock_all_auths();
         let m1 = Address::generate(&env);
         let members = Vec::from_array(&env, [m1.clone()]);
-        let deposits = Vec::from_array(&env, [1u64]);
+        let deposits = Vec::from_array(&env, [1i128]);
         let gov_id = env.register(Governance, (members, deposits, 6000u32, 100u32));
         let gov = GovernanceClient::new(&env, &gov_id);
 

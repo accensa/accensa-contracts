@@ -353,8 +353,23 @@ impl StreamVault {
     /// - `NothingToWithdraw`: nothing has streamed since the last claim.
     pub fn claim_stream(env: Env, stream_id: u64) -> Result<i128, Error> {
         let mut stream = load(&env, stream_id)?;
-        let amount = streamed_amount(&stream, env.ledger().sequence()) - stream.claimed;
+        let now = env.ledger().sequence();
+        let amount = streamed_amount(&stream, now) - stream.claimed;
         if amount <= 0 {
+            if now >= stream.stop_ledger && stream.claimed == stream.deposit {
+                env.storage()
+                    .persistent()
+                    .remove(&DataKey::Stream(stream_id));
+                StreamClaimedEvent {
+                    stream_id,
+                    amount: 0,
+                    total_claimed: stream.claimed,
+                    closed: true,
+                }
+                .publish(&env);
+                extend_instance_ttl_default(&env);
+                return Ok(0);
+            }
             return Err(Error::NothingToWithdraw);
         }
 
@@ -368,7 +383,13 @@ impl StreamVault {
             store(&env, stream_id, &stream);
         }
 
-        token_client(&env)?.transfer(&env.current_contract_address(), &merchant(&env)?, &amount);
+        if amount > 0 {
+            token_client(&env)?.transfer(
+                &env.current_contract_address(),
+                &merchant(&env)?,
+                &amount,
+            );
+        }
 
         StreamClaimedEvent {
             stream_id,

@@ -96,6 +96,28 @@ fn ctx(_env: &Env, payment_ref: &BytesN<32>, proof: Option<BytesN<256>>) -> Poli
     }
 }
 
+#[test]
+fn test_slashing_penalty_overflow_and_ratio_bounds() {
+    let env = test_env();
+    assert_eq!(
+        crate::calculate_slashing_penalty(&env, i128::MAX, 100),
+        Ok(i128::MAX)
+    );
+    assert_eq!(
+        crate::calculate_slashing_penalty(&env, i128::MAX, 1),
+        Ok(i128::MAX / 100)
+    );
+    assert_eq!(
+        crate::calculate_slashing_penalty(&env, 1_000, 101),
+        Err(Error::InvalidRatio)
+    );
+    assert_eq!(
+        crate::calculate_slashing_penalty(&env, 1_000, 100),
+        Ok(1_000)
+    );
+    assert_eq!(crate::calculate_slashing_penalty(&env, 1_000, 0), Ok(0));
+}
+
 // ── Contract behavior ─────────────────────────────────────────────────────
 
 #[test]

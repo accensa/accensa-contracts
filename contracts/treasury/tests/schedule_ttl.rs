@@ -73,6 +73,7 @@ fn setup() -> Ctx {
 }
 
 fn register_schedule(ctx: &Ctx) {
+    StellarAssetClient::new(&ctx.env, &ctx.token).mint(&ctx.treasury, &TOTAL);
     ctx.client
         .add_schedule(&ctx.beneficiary, &TOTAL, &START, &CLIFF, &DURATION);
 }

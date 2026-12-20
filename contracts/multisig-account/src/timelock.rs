@@ -10,11 +10,21 @@
 //! only counts toward `required_approvals` while it is younger than
 //! [`ttl::APPROVAL_TTL_SECONDS`] (14 days, issue #449). See [`crate::ttl`].
 
-use soroban_sdk::{contracttype, Address, BytesN, Env, Vec};
+use soroban_sdk::{contractevent, contracttype, Address, BytesN, Env, Vec};
 
 use crate::ttl;
 use crate::DataKey;
 use crate::Error;
+
+/// Emitted when an abandoned, unexecutable queue entry is removed.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct QueuePrunedEvent {
+    #[topic]
+    pub queue_id: u64,
+    /// Registered signer or per-transaction guardian that pruned the entry.
+    pub caller: Address,
+}
 
 /// A queued transaction awaiting timelock execution.
 #[contracttype]
@@ -36,7 +46,7 @@ pub struct QueuedTransaction {
     pub approvers: Vec<Address>,
 }
 
-/// Default timelock delay in ledger sequences (48 hours at ~5s/ledger ≈ 34_560 ledgers).
+/// Default timelock delay in ledger sequences (172_800s / 5s = 34_560 ledgers, i.e. 48 hours).
 ///
 /// A queued entry already in flight when this constant changes keeps its
 /// originally computed `execution_ledger`; only newly queued entries use the
@@ -134,12 +144,12 @@ pub fn execute_queued_transaction(env: &Env, queue_id: u64) -> Result<(), Error>
 /// Cancel a queued transaction during the delay window.
 ///
 /// Only the transaction's guardian or a registered signer can cancel.
-/// Returns `Err(Error::TimelockNotExpired)` if the timelock has already elapsed.
+/// Returns `Err(Error::TimelockExpired)` if the timelock has already elapsed.
 pub fn cancel_queued_transaction(env: &Env, queue_id: u64, caller: &Address) -> Result<(), Error> {
     let queued = get_queued_transaction(env, queue_id)?;
 
     if env.ledger().sequence() >= queued.execution_ledger {
-        return Err(Error::TimelockNotExpired);
+        return Err(Error::TimelockExpired);
     }
 
     let is_signer = env
@@ -154,6 +164,54 @@ pub fn cancel_queued_transaction(env: &Env, queue_id: u64, caller: &Address) -> 
     env.storage()
         .persistent()
         .remove(&DataKey::QueuedTransaction(queue_id));
+    Ok(())
+}
+
+/// Prune an abandoned queued transaction whose execution window has passed
+/// without enough approvals to execute it.
+///
+/// Only the transaction's guardian or a registered signer can prune. The
+/// entry is removed only once `now >= execution_ledger` and the approval
+/// quorum was never met, reclaiming the persistent storage rent stranded by a
+/// transaction that can neither execute nor be cancelled.
+///
+/// Returns `Err(Error::ProposalNotFound)` if the queue ID does not exist.
+/// Returns `Err(Error::Unauthorized)` if `caller` is neither the guardian nor
+/// a registered signer.
+/// Returns `Err(Error::TimelockNotExpired)` if the execution window has not
+/// elapsed yet.
+/// Returns `Err(Error::QueueNotPrunable)` if the entry has enough approvals to
+/// execute and therefore must not be pruned.
+pub fn prune_expired_queue(env: &Env, queue_id: u64, caller: &Address) -> Result<(), Error> {
+    let queued = get_queued_transaction(env, queue_id)?;
+
+    let is_signer = env
+        .storage()
+        .persistent()
+        .has(&DataKey::Signer(caller.clone()));
+    if *caller != queued.guardian && !is_signer {
+        return Err(Error::Unauthorized);
+    }
+
+    if env.ledger().sequence() < queued.execution_ledger {
+        return Err(Error::TimelockNotExpired);
+    }
+
+    if queued.approval_count >= queued.required_approvals {
+        return Err(Error::QueueNotPrunable);
+    }
+
+    ttl::clear_approvals(env, queue_id, &queued.approvers);
+    env.storage()
+        .persistent()
+        .remove(&DataKey::QueuedTransaction(queue_id));
+
+    QueuePrunedEvent {
+        queue_id,
+        caller: caller.clone(),
+    }
+    .publish(env);
+
     Ok(())
 }
 
@@ -304,7 +362,30 @@ mod tests {
             .with_mut(|l| l.sequence_number += DEFAULT_TIMELOCK_DELAY + 1);
 
         env.as_contract(&id, || {
-            assert!(cancel_queued_transaction(&env, queue_id, &guardian).is_err());
+            assert_eq!(
+                cancel_queued_transaction(&env, queue_id, &guardian),
+                Err(Error::TimelockExpired)
+            );
+        });
+    }
+
+    #[test]
+    fn test_default_timelock_delay_is_48_hours() {
+        let (env, id, _) = setup();
+        let guardian = Address::generate(&env);
+        env.ledger().with_mut(|l| l.sequence_number = 100);
+
+        env.as_contract(&id, || {
+            let queue_id = queue_transaction(
+                &env,
+                hash(&env),
+                DEFAULT_TIMELOCK_DELAY,
+                1,
+                guardian.clone(),
+            );
+            let queued = get_queued_transaction(&env, queue_id).unwrap();
+            let expected = 100 + 34_560;
+            assert_eq!(queued.execution_ledger, expected);
         });
     }
 

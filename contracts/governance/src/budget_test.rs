@@ -220,7 +220,7 @@ fn measure_vote_anonymous_by_ring_size() {
         }
         let mut deposits = Vec::new(&env);
         for _ in 0..ring_size {
-            deposits.push_back(1u64);
+            deposits.push_back(1i128);
         }
 
         let id = deploy_governance(&env, members.clone(), deposits, 5000u32, 100u32);

@@ -9,7 +9,7 @@ pub mod zk_verifier;
 use accensa_common::Error;
 use soroban_sdk::{
     contract, contractclient, contractevent, contractimpl, contractmeta, contracttype, Address,
-    BytesN, ContractExecutable, Env, InvokeError, Vec,
+    BytesN, ContractExecutable, Env, InvokeError, String, Vec,
 };
 pub use zk_verifier::{VerifyingKey, ZkProof};
 
@@ -734,6 +734,13 @@ impl ReceiptAnchor {
             .unwrap_or_else(|| Vec::new(&env))
     }
 
+    /// The package version this contract was built from, the same value
+    /// `contractmeta!` records. No auth: read-only, and callable before
+    /// initialization, so a deployment can be checked against its source.
+    pub fn get_version(env: Env) -> String {
+        String::from_str(&env, env!("CARGO_PKG_VERSION"))
+    }
+
     /// Returns the number of batches anchored for `shard_id`. Returns `0` for
     /// an as-yet-unused shard once the contract is initialized; `NotInitialized`
     /// before the contract itself has been initialized.
@@ -1348,6 +1355,8 @@ impl ReceiptAnchor {
     }
 }
 
+#[cfg(test)]
+mod event_specs;
 #[cfg(test)]
 mod fuzz_test;
 #[cfg(test)]

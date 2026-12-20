@@ -69,21 +69,21 @@ fn setup_factory(env: &Env) -> RefundVaultFactoryClient<'static> {
     client
 }
 
-/// Seeds the factory's `KEY_VAULTS` vector with `count` dummy addresses so that
-/// `get_vaults` measures the cost of reading a non-empty list. Also increments
-/// the salt counter so subsequent `create_vault` calls don't collide.
+/// Seeds the factory's index-keyed vault registry with `count` dummy addresses
+/// so that `get_vaults` measures the cost of reading a non-empty list. Also
+/// increments the salt counter so subsequent `create_vault` calls don't collide.
 fn seed_vaults(env: &Env, _client: &RefundVaultFactoryClient<'static>, count: usize) {
     for i in 0..count {
         let dummy = Address::generate(env);
-        // Use internal storage access to populate KEY_VAULTS without deploying
+        // Use internal storage access to populate the registry without deploying
         // actual vaults (which would be slow and unnecessary for this test).
-        let mut vaults: soroban_sdk::Vec<Address> = env
-            .storage()
+        let index = i as u32;
+        env.storage()
             .persistent()
-            .get::<_, soroban_sdk::Vec<Address>>(&super::KEY_VAULTS)
-            .unwrap_or_else(|| soroban_sdk::Vec::new(env));
-        vaults.push_back(dummy);
-        env.storage().persistent().set(&super::KEY_VAULTS, &vaults);
+            .set(&super::DataKey::Vault(index), &dummy);
+        env.storage()
+            .persistent()
+            .set(&super::DataKey::VaultCount, &(index + 1));
         // Bump the salt counter too so create_vault doesn't reuse salts.
         env.storage()
             .persistent()

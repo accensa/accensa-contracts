@@ -222,3 +222,70 @@ fn healthy_shard_reports_consistent_range_across_population_and_drain() {
     assert!(d.live_batches <= d.total_leaves);
     assert!(d.consistent);
 }
+
+/// Anchors ids 1..=8, with 1..=4 aged out of the retention window and 5..=8
+/// still inside it.
+fn anchor_half_expired(env: &Env, client: &ReceiptShardClient) {
+    for id in 1..=4 {
+        anchor(env, client, id, 1);
+    }
+    advance(env, RETENTION_LEDGERS / 2);
+    // Keep the shard's storage alive across the second jump.
+    env.as_contract(&client.address, || {
+        env.storage()
+            .instance()
+            .extend_ttl(RETENTION_LEDGERS, RETENTION_LEDGERS * 2);
+        for id in 1u64..=4 {
+            env.storage().persistent().extend_ttl(
+                &DataKey::Batch(id),
+                RETENTION_LEDGERS,
+                RETENTION_LEDGERS * 2,
+            );
+        }
+    });
+    for id in 5..=8 {
+        anchor(env, client, id, 1);
+    }
+    advance(env, RETENTION_LEDGERS / 2);
+}
+
+/// Moves one batch out of the shard the way production does, leaving a gap
+/// ahead of the pruning cursor.
+fn move_out(env: &Env, client: &ReceiptShardClient, batch_id: u64) {
+    let destination = env.register(
+        ReceiptShard,
+        (
+            Address::generate(env),
+            1u64,
+            1001u64,
+            Address::generate(env),
+        ),
+    );
+    client.consolidate(&destination, &1, &2, &soroban_sdk::vec![env, batch_id]);
+}
+
+#[test]
+fn deleted_middle_record_does_not_change_the_dispute_count_of_the_others() {
+    // Every position, so the gap lands both on and off the search's probes.
+    for gap in 2..=7u64 {
+        let (env, client) = setup();
+        anchor_half_expired(&env, &client);
+        assert_eq!(client.get_shard_diagnostics().active_dispute_count, 4);
+
+        move_out(&env, &client, gap);
+
+        let d = client.get_shard_diagnostics();
+        assert_eq!(d.oldest_unpruned_batch_id, 1, "cursor must not move");
+        let expected = if gap <= 4 { 4 } else { 3 };
+        assert_eq!(d.active_dispute_count, expected, "gap at batch {gap}");
+    }
+}
+
+#[test]
+fn ids_skipped_while_anchoring_are_not_counted() {
+    let (env, client) = setup();
+    for id in [1, 2, 6, 7] {
+        anchor(&env, &client, id, 1);
+    }
+    assert_eq!(client.get_shard_diagnostics().active_dispute_count, 4);
+}

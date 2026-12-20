@@ -64,7 +64,7 @@ Emitted when a member ragequits from an approved proposal.
 
 - **Topics**: `("ragequit_event", proposal_id: u64, voter: Address)`
 - **Data Map**:
-  - `deposit_burned` (`u64`): Raw deposit removed from the member.
+  - `deposit_burned` (`i128`): Raw deposit removed from the member.
   - `payout` (`i128`): Pro-rata treasury tokens paid to the member.
 
 ### Timelock
@@ -152,8 +152,8 @@ event is **not** a `#[contractevent]`: it is published directly with constant
 topics, and the data is an `OutboundBridgePayload` map. External relayers consume
 it to mint or unlock on the destination EVM chain.
 
-- **Topics**: `("bridge", "withdraw", sequence: u64)` (`BRIDGE_TOPIC`,
-  `WITHDRAW_ACTION` in `outbound.rs`)
+- **Topics**: `("accensa", "bridge", "withdraw")` (`PROTOCOL` from
+  `accensa_common::events`, `BRIDGE_TOPIC`, `WITHDRAW_ACTION` in `outbound.rs`)
 - **Data Map** (`OutboundBridgePayload`):
   - `sequence` (`u64`): Monotonic sequence for ordering and replay protection.
   - `sender` (`Address`): Caller whose wrapped assets were burned.

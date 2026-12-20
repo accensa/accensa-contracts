@@ -538,7 +538,7 @@ mod tests {
 
         let member = Address::generate(&env);
         let members = Vec::from_array(&env, [member]);
-        let deposits = Vec::from_array(&env, [1u64]);
+        let deposits = Vec::from_array(&env, [1i128]);
         let gov_id = env.register(Governance, (members, deposits, 10_000u32, 100u32));
         let gov = GovernanceClient::new(&env, &gov_id);
 
@@ -571,7 +571,7 @@ mod tests {
         env.mock_all_auths();
         let member = Address::generate(&env);
         let members = Vec::from_array(&env, [member]);
-        let deposits = Vec::from_array(&env, [1u64]);
+        let deposits = Vec::from_array(&env, [1i128]);
         let gov_id = env.register(Governance, (members, deposits, 10_000u32, 100u32));
         (env.clone(), GovernanceClient::new(&env, &gov_id), gov_id)
     }

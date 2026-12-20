@@ -152,7 +152,7 @@ fn setup() -> (
     let m2 = Address::generate(&env);
 
     let members = Vec::from_array(&env, [m1.clone(), m2.clone()]);
-    let deposits = Vec::from_array(&env, [1u64, 1u64]);
+    let deposits = Vec::from_array(&env, [1i128, 1i128]);
     let gov_id = env.register(Governance, (members, deposits, 10_000u32, 1000u32));
     let gov = GovernanceClient::new(&env, &gov_id);
 
@@ -472,7 +472,7 @@ fn ragequit_setup() -> RagequitFixture {
     let m3 = Address::generate(&env);
 
     let members = Vec::from_array(&env, [m1.clone(), m2.clone(), m3.clone()]);
-    let deposits = Vec::from_array(&env, [1u64, 1u64, 4u64]);
+    let deposits = Vec::from_array(&env, [1i128, 1i128, 4i128]);
     let gov_id = env.register(Governance, (members, deposits, 6000u32, 100u32));
     let gov = GovernanceClient::new(&env, &gov_id);
 
@@ -530,7 +530,7 @@ fn ragequit_process_burns_deposit_and_publishes_event() {
     let mut data = Map::<Val, Val>::new(&f.env);
     data.set(
         Symbol::new(&f.env, "deposit_burned").into_val(&f.env),
-        1u64.into_val(&f.env),
+        1i128.into_val(&f.env),
     );
     data.set(
         Symbol::new(&f.env, "payout").into_val(&f.env),
@@ -600,7 +600,7 @@ fn constructor_reports_typed_arity_and_member_errors() {
         Governance,
         (
             Vec::from_array(&env, [a.clone()]),
-            Vec::from_array(&env, [1u64]),
+            Vec::from_array(&env, [1i128]),
             5000u32,
             10u32,
         ),
@@ -610,7 +610,7 @@ fn constructor_reports_typed_arity_and_member_errors() {
         Governance::__constructor(
             env.clone(),
             Vec::from_array(&env, [a.clone()]),
-            Vec::from_array(&env, [1u64, 2u64]),
+            Vec::from_array(&env, [1i128, 2i128]),
             5000u32,
             10u32,
         )
@@ -621,7 +621,7 @@ fn constructor_reports_typed_arity_and_member_errors() {
         Governance::__constructor(
             env.clone(),
             Vec::from_array(&env, [a.clone(), b.clone()]),
-            Vec::from_array(&env, [1u64, 0u64]),
+            Vec::from_array(&env, [1i128, 0i128]),
             5000u32,
             10u32,
         )

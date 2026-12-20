@@ -653,3 +653,178 @@ mod verify_ed25519_tests {
         );
     }
 }
+
+// ── Expired queue pruning ───────────────────────────────────────────────────
+
+mod queue_pruning_tests {
+    use super::*;
+    use crate::timelock::{
+        approve_queued_transaction, get_queued_transaction, prune_expired_queue, queue_transaction,
+        QueuePrunedEvent,
+    };
+    use soroban_sdk::testutils::Ledger as _;
+    use soroban_sdk::{BytesN, Event};
+
+    fn timelock_setup() -> (Env, Address, Address, Address, Address) {
+        let env = Env::default();
+        env.mock_all_auths();
+        let s1 = Address::generate(&env);
+        let s2 = Address::generate(&env);
+        let guardian = Address::generate(&env);
+        let account = env.register(
+            MultisigAccount,
+            (soroban_sdk::vec![&env, s1.clone(), s2.clone()], 2u32),
+        );
+        (env, account, s1, s2, guardian)
+    }
+
+    fn call_hash(env: &Env, byte: u8) -> BytesN<32> {
+        BytesN::from_array(env, &[byte; 32])
+    }
+
+    #[test]
+    fn signer_can_prune_expired_abandoned_queue_entry() {
+        let (env, account, s1, _s2, guardian) = timelock_setup();
+        let queue_id = env.as_contract(&account, || {
+            let qid = queue_transaction(&env, call_hash(&env, 1), 10, 2, guardian);
+            approve_queued_transaction(&env, qid, &s1).unwrap();
+            qid
+        });
+
+        env.as_contract(&account, || {
+            assert_eq!(
+                prune_expired_queue(&env, queue_id, &s1),
+                Err(Error::TimelockNotExpired)
+            );
+            assert!(get_queued_transaction(&env, queue_id).is_ok());
+        });
+
+        env.ledger().with_mut(|l| l.sequence_number += 10);
+
+        env.as_contract(&account, || {
+            assert_eq!(prune_expired_queue(&env, queue_id, &s1), Ok(()));
+            assert_eq!(
+                get_queued_transaction(&env, queue_id),
+                Err(Error::ProposalNotFound)
+            );
+            assert!(crate::ttl::approval_record(&env, queue_id, &s1).is_none());
+        });
+
+        let events = env.events().all().filter_by_contract(&account);
+        assert_eq!(events.events().len(), 1);
+        let expected = QueuePrunedEvent {
+            queue_id,
+            caller: s1.clone(),
+        }
+        .to_xdr(&env, &account);
+        assert_eq!(&events.events()[0], &expected);
+    }
+
+    #[test]
+    fn guardian_can_prune_expired_abandoned_queue_entry() {
+        let (env, account, _s1, _s2, guardian) = timelock_setup();
+        let queue_id = env.as_contract(&account, || {
+            queue_transaction(&env, call_hash(&env, 2), 0, 2, guardian.clone())
+        });
+
+        env.as_contract(&account, || {
+            assert_eq!(prune_expired_queue(&env, queue_id, &guardian), Ok(()));
+            assert_eq!(
+                get_queued_transaction(&env, queue_id),
+                Err(Error::ProposalNotFound)
+            );
+        });
+    }
+
+    #[test]
+    fn stranger_cannot_prune_abandoned_queue_entry() {
+        let (env, account, _s1, _s2, guardian) = timelock_setup();
+        let stranger = Address::generate(&env);
+        let queue_id = env.as_contract(&account, || {
+            queue_transaction(&env, call_hash(&env, 3), 0, 2, guardian)
+        });
+
+        env.as_contract(&account, || {
+            assert_eq!(
+                prune_expired_queue(&env, queue_id, &stranger),
+                Err(Error::Unauthorized)
+            );
+            assert!(get_queued_transaction(&env, queue_id).is_ok());
+        });
+    }
+
+    #[test]
+    fn executable_queue_entry_is_not_pruned() {
+        let (env, account, s1, _s2, guardian) = timelock_setup();
+        let queue_id = env.as_contract(&account, || {
+            let qid = queue_transaction(&env, call_hash(&env, 4), 0, 1, guardian);
+            approve_queued_transaction(&env, qid, &s1).unwrap();
+            qid
+        });
+
+        env.as_contract(&account, || {
+            assert_eq!(
+                prune_expired_queue(&env, queue_id, &s1),
+                Err(Error::QueueNotPrunable)
+            );
+            assert!(get_queued_transaction(&env, queue_id).is_ok());
+        });
+    }
+
+    #[test]
+    fn pruning_missing_entry_is_not_found() {
+        let (env, account, s1, _s2, _guardian) = timelock_setup();
+        env.as_contract(&account, || {
+            assert_eq!(
+                prune_expired_queue(&env, 999, &s1),
+                Err(Error::ProposalNotFound)
+            );
+        });
+    }
+}
+
+#[test]
+fn default_timelock_delay_matches_48_hours() {
+    use crate::timelock::{
+        cancel_queued_transaction, execute_queued_transaction, get_queued_transaction,
+        queue_transaction, DEFAULT_TIMELOCK_DELAY,
+    };
+    use soroban_sdk::testutils::Ledger as _;
+
+    let t = setup();
+    t.env.mock_all_auths();
+    let guardian = Address::generate(&t.env);
+    let queue_id = t.env.as_contract(&t.account, || {
+        queue_transaction(
+            &t.env,
+            BytesN::from_array(&t.env, &[9u8; 32]),
+            DEFAULT_TIMELOCK_DELAY,
+            2,
+            guardian.clone(),
+        )
+    });
+    let execution_ledger = t.env.as_contract(&t.account, || {
+        get_queued_transaction(&t.env, queue_id)
+            .unwrap()
+            .execution_ledger
+    });
+    assert_eq!(execution_ledger, 34_560);
+
+    t.env
+        .ledger()
+        .with_mut(|l| l.sequence_number += DEFAULT_TIMELOCK_DELAY - 1);
+    t.env.as_contract(&t.account, || {
+        assert_eq!(
+            execute_queued_transaction(&t.env, queue_id),
+            Err(Error::TimelockNotExpired)
+        );
+    });
+
+    t.env.ledger().with_mut(|l| l.sequence_number += 1);
+    t.env.as_contract(&t.account, || {
+        assert_eq!(
+            cancel_queued_transaction(&t.env, queue_id, &guardian),
+            Err(Error::TimelockExpired)
+        );
+    });
+}

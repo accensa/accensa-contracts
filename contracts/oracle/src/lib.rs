@@ -41,6 +41,9 @@ pub enum Error {
     NoData = 6,
     /// `round_id` is not newer than the latest stored round.
     StaleRoundId = 7,
+    /// `updated_at` is ahead of the current ledger. A future-dated round would
+    /// read as fresh for a long time, freezing the feed on one answer (#1135).
+    FutureRound = 8,
 }
 
 #[contract]

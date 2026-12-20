@@ -48,6 +48,7 @@
 //! fee below [`DEFAULT_GOLD_TIER`], half at gold, and zero at
 //! [`DEFAULT_ZERO_FEE_TIER`] — the "unlock" the issue asks for.
 
+use accensa_common::storage::{DEFAULT_TTL_BUMP, DEFAULT_TTL_LOW_WATER};
 use soroban_sdk::{contractevent, contracttype, Address, Env};
 
 /// Maximum possible score.
@@ -214,5 +215,7 @@ pub fn fee_bps_for(score: u64, base_fee_bps: u64, config: &ScoreConfig) -> u64 {
 pub fn store(env: &Env, buyer: &Address, record: &CreditRecord) {
     let key = CreditDataKey::Credit(buyer.clone());
     env.storage().persistent().set(&key, record);
-    env.storage().persistent().extend_ttl(&key, 100, 518_400);
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, DEFAULT_TTL_LOW_WATER, DEFAULT_TTL_BUMP);
 }

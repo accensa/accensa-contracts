@@ -126,6 +126,9 @@ fn ensure_liquidity_returns_insufficient_balance_on_shortfall() {
     let initial_balance: i128 = 100_000;
     StellarAssetClient::new(&env, &token).mint(&treasury, &initial_balance);
 
+    // Create schedule for beneficiary of 100,000 tokens fully vested immediately
+    client.add_schedule(&beneficiary, &100_000, &1_000, &0, &100);
+
     // Strategy returns only 50% of requested principal on withdrawal
     let strategy = env.register(
         MockPartialDeliveryStrategy,
@@ -147,8 +150,6 @@ fn ensure_liquidity_returns_insufficient_balance_on_shortfall() {
     assert_eq!(token_client.balance(&treasury), 0);
     assert_eq!(client.get_deployed_total(), 100_000);
 
-    // Create schedule for beneficiary of 100,000 tokens fully vested immediately
-    client.add_schedule(&beneficiary, &100_000, &1_000, &0, &100);
     env.ledger().with_mut(|li| li.timestamp = 1_200);
 
     // Claim attempts to pull 100,000 tokens through ensure_liquidity.
@@ -177,6 +178,7 @@ fn ensure_liquidity_succeeds_when_liquidity_is_fully_met() {
 
     let initial_balance: i128 = 100_000;
     StellarAssetClient::new(&env, &token).mint(&treasury, &initial_balance);
+    client.add_schedule(&beneficiary, &100_000, &1_000, &0, &100);
 
     // Strategy returns 100% of requested principal on withdrawal
     let strategy = env.register(
@@ -193,7 +195,6 @@ fn ensure_liquidity_succeeds_when_liquidity_is_fully_met() {
     client.set_allocations(&vec![&env, alloc]);
     client.rebalance_portfolio();
 
-    client.add_schedule(&beneficiary, &100_000, &1_000, &0, &100);
     env.ledger().with_mut(|li| li.timestamp = 1_200);
 
     // Full delivery satisfies liquidity requirement

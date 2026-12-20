@@ -1,3 +1,4 @@
+use accensa_common::math::apply_fee_bps;
 use soroban_sdk::{contracttype, Address};
 
 /// Basis-point denominator: 10_000 bps = 100%.
@@ -61,17 +62,24 @@ impl AuthorizationRecord {
 /// `cap + floor(cap * bps / 10_000)`, or `None` if `cap` is negative, `bps`
 /// exceeds [`MAX_SLIPPAGE_BPS`], or the sum overflows `i128`.
 ///
-/// `cap * bps` is never formed directly — it overflows for caps above
-/// `i128::MAX / 10_000`. Splitting `cap = q * 10_000 + r` gives
-/// `cap * bps / 10_000 = q * bps + r * bps / 10_000`, which is exact (the
+/// Delegates the tolerance to [`accensa_common::math::apply_fee_bps`]. For
+/// caps large enough that `cap * bps` overflows `i128`, it falls back to the
+/// split form `cap = q * 10_000 + r`, giving
+/// `cap * bps / 10_000 = q * bps + apply_fee_bps(r, bps)`, which is exact (the
 /// floor falls only on the remainder term) and whose terms are each bounded
 /// by `cap` because `bps <= 10_000`. Rounding down favours the buyer.
 pub fn max_settleable(cap: i128, bps: u32) -> Option<i128> {
     if cap < 0 || bps > MAX_SLIPPAGE_BPS {
         return None;
     }
-    let denom = BPS_DENOMINATOR as i128;
-    let bps = bps as i128;
-    let tolerance = (cap / denom) * bps + (cap % denom) * bps / denom;
+    let tolerance = match apply_fee_bps(cap, bps) {
+        Ok(tolerance) => tolerance,
+        Err(_) => {
+            let denom = BPS_DENOMINATOR as i128;
+            let quotient = cap / denom;
+            let remainder = cap % denom;
+            (quotient * bps as i128) + apply_fee_bps(remainder, bps).ok()?
+        }
+    };
     cap.checked_add(tolerance)
 }

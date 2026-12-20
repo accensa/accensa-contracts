@@ -68,6 +68,20 @@ fn length_mismatch_is_rejected_without_touching_the_host() {
 }
 
 #[test]
+fn test_verify_signatures_empty_slices_rejected() {
+    let env = Env::default();
+    let payload = Bytes::from_slice(&env, MESSAGE);
+
+    let signers: &[BytesN<32>] = &[];
+    let signatures: &[BytesN<64>] = &[];
+
+    assert_eq!(
+        verify_signatures(&env, &payload, signers, signatures),
+        Err(Error::InvalidSignature)
+    );
+}
+
+#[test]
 #[should_panic]
 fn one_forged_signature_aborts_the_whole_batch() {
     let env = Env::default();

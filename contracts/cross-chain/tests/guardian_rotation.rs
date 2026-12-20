@@ -5,7 +5,7 @@
 extern crate std;
 
 use accensa_common::Error;
-use accensa_cross_chain::{
+use cross_chain::{
     hash_vaa_body, parse_vaa, pubkey_to_address, verify_vaa, CrossChainBridge,
     CrossChainBridgeClient, GuardianAddress, GuardianSet, GuardianSignature,
 };

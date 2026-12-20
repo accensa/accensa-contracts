@@ -41,6 +41,7 @@
 //! - `Admin` / `BadgeCount` — instance: the arbiter authority and the
 //!   monotonic token id source.
 
+use accensa_common::storage::extend_persistent_ttl_default;
 use soroban_sdk::{contracterror, contractevent, contracttype, Address, Env};
 
 /// Lifetime accuracy thresholds for each tier.
@@ -186,16 +187,20 @@ pub fn get_badge_impl(env: &Env, owner: &Address) -> Option<Badge> {
         .get(&DataKey::Badge(owner.clone()))
 }
 
-/// Persist a badge and keep it live for the shared ~30-day TTL policy.
+/// Persist a badge and keep it live under the shared ~30-day TTL policy
+/// (`accensa_common::storage::DEFAULT_TTL_LOW_WATER` / `DEFAULT_TTL_BUMP`),
+/// so a change to that policy reaches the badge too.
 pub fn store(env: &Env, owner: &Address, badge: &Badge) {
     let key = DataKey::Badge(owner.clone());
     env.storage().persistent().set(&key, badge);
-    env.storage().persistent().extend_ttl(&key, 100, 518_400);
+    extend_persistent_ttl_default(env, &key);
 }
 
-/// Marks `dispute_id` as consumed for `owner` and keeps the tombstone live.
+/// Marks `dispute_id` as consumed for `owner` and keeps the tombstone live
+/// under the same shared policy as the badge: an archived tombstone would let
+/// the dispute be replayed.
 pub fn mark_dispute(env: &Env, dispute_id: u64, owner: &Address) {
     let key = DataKey::ResolutionDispute(dispute_id);
     env.storage().persistent().set(&key, owner);
-    env.storage().persistent().extend_ttl(&key, 100, 518_400);
+    extend_persistent_ttl_default(env, &key);
 }

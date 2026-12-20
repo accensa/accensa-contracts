@@ -2409,3 +2409,96 @@ fn zk_verifier_boundary_table() {
     )
     .unwrap());
 }
+
+#[test]
+fn verify_batch_zk_proof_rejects_zero_b_c_and_state_root() {
+    let env = Env::default();
+    let good_root = BytesN::from_array(&env, &[1u8; 32]);
+    let zero_root = BytesN::from_array(&env, &[0u8; 32]);
+    let good_a = Bytes::from_slice(&env, &[9u8; 64]);
+    let good_b = Bytes::from_slice(&env, &[9u8; 128]);
+    let good_c = Bytes::from_slice(&env, &[9u8; 64]);
+    let zero_a = Bytes::from_slice(&env, &[0u8; 64]);
+    let zero_b = Bytes::from_slice(&env, &[0u8; 128]);
+    let zero_c = Bytes::from_slice(&env, &[0u8; 64]);
+
+    let good_proof = zk_verifier::ZkProof {
+        a: good_a.clone(),
+        b: good_b.clone(),
+        c: good_c.clone(),
+    };
+    assert!(zk_verifier::verify_batch_zk_proof(&env, &good_root, &good_proof, 1).unwrap());
+
+    let zero_a_proof = zk_verifier::ZkProof {
+        a: zero_a,
+        b: good_b.clone(),
+        c: good_c.clone(),
+    };
+    assert!(!zk_verifier::verify_batch_zk_proof(&env, &good_root, &zero_a_proof, 1).unwrap());
+
+    let zero_b_proof = zk_verifier::ZkProof {
+        a: good_a.clone(),
+        b: zero_b,
+        c: good_c,
+    };
+    assert!(!zk_verifier::verify_batch_zk_proof(&env, &good_root, &zero_b_proof, 1).unwrap());
+
+    let zero_c_proof = zk_verifier::ZkProof {
+        a: good_a,
+        b: good_b,
+        c: zero_c,
+    };
+    assert!(!zk_verifier::verify_batch_zk_proof(&env, &good_root, &zero_c_proof, 1).unwrap());
+
+    assert!(!zk_verifier::verify_batch_zk_proof(&env, &zero_root, &good_proof, 1).unwrap());
+}
+
+#[test]
+fn anchor_batch_zk_rejects_zeroed_points_and_state_root() {
+    let (env, client, merchant) = setup();
+    init(&env, &client, &merchant);
+
+    let state_root = BytesN::from_array(&env, &[42u8; 32]);
+    let zero_root = BytesN::from_array(&env, &[0u8; 32]);
+    let good_proof = ZkProof {
+        a: Bytes::from_slice(&env, &[1u8; 64]),
+        b: Bytes::from_slice(&env, &[2u8; 128]),
+        c: Bytes::from_slice(&env, &[3u8; 64]),
+    };
+
+    let zero_b_proof = ZkProof {
+        a: Bytes::from_slice(&env, &[1u8; 64]),
+        b: Bytes::from_slice(&env, &[0u8; 128]),
+        c: Bytes::from_slice(&env, &[3u8; 64]),
+    };
+    assert_eq!(
+        client.try_anchor_batch_zk(&DEFAULT_SHARD, &state_root, &zero_b_proof, &50, &100, &200),
+        Err(Ok(Error::InvalidProof))
+    );
+
+    let zero_c_proof = ZkProof {
+        a: Bytes::from_slice(&env, &[1u8; 64]),
+        b: Bytes::from_slice(&env, &[2u8; 128]),
+        c: Bytes::from_slice(&env, &[0u8; 64]),
+    };
+    assert_eq!(
+        client.try_anchor_batch_zk(&DEFAULT_SHARD, &state_root, &zero_c_proof, &50, &100, &200),
+        Err(Ok(Error::InvalidProof))
+    );
+
+    assert_eq!(
+        client.try_anchor_batch_zk(&DEFAULT_SHARD, &zero_root, &good_proof, &50, &100, &200),
+        Err(Ok(Error::InvalidProof))
+    );
+}
+
+/// #1138: `deploy.sh` compares this with the version in Cargo.toml, so it must
+/// be exactly the package version.
+#[test]
+fn get_version_reports_the_package_version() {
+    let (env, client, _merchant) = setup();
+    assert_eq!(
+        client.get_version(),
+        soroban_sdk::String::from_str(&env, env!("CARGO_PKG_VERSION"))
+    );
+}
