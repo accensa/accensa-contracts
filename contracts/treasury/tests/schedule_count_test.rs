@@ -1,4 +1,4 @@
-use soroban_sdk::{testutils::Address as _, Address, Env};
+use soroban_sdk::{testutils::Address as _, token::StellarAssetClient, Address, Env};
 use treasury::{Error, Treasury, TreasuryClient};
 
 #[test]
@@ -13,6 +13,7 @@ fn schedule_count_tracks_schedules_monotonically() {
 
     let treasury = env.register(Treasury, (admin.clone(), token.clone()));
     let client = TreasuryClient::new(&env, &treasury);
+    StellarAssetClient::new(&env, &token).mint(&treasury, &1_000_000);
 
     // Initialized contract with no schedules returns 0
     assert_eq!(client.get_schedule_count(), 0);

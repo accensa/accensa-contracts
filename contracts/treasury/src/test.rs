@@ -417,3 +417,69 @@ fn add_schedule_round_trip_and_event() {
     ctx.client
         .add_schedule(&ctx.bob, &10_000, &START, &ONE_YEAR_SECS, &FOUR_YEARS_SECS);
 }
+
+#[test]
+fn add_schedule_rejects_over_allocating_treasury_float() {
+    let ctx = setup();
+    let charlie = Address::generate(&ctx.env);
+
+    ctx.client.add_schedule(
+        &ctx.alice,
+        &60_000_000,
+        &START,
+        &ONE_YEAR_SECS,
+        &FOUR_YEARS_SECS,
+    );
+    assert_eq!(ctx.client.get_total_vesting_allocated(), 60_000_000);
+
+    assert_eq!(
+        ctx.client.try_add_schedule(
+            &ctx.bob,
+            &50_000_000,
+            &START,
+            &ONE_YEAR_SECS,
+            &FOUR_YEARS_SECS,
+        ),
+        Err(Ok(Error::InsufficientFloat))
+    );
+    assert_eq!(ctx.client.get_schedule(&ctx.bob), None);
+    assert_eq!(ctx.client.get_schedule_count(), 1);
+    assert_eq!(ctx.client.get_total_vesting_allocated(), 60_000_000);
+
+    // The remaining uncommitted float can still be allocated exactly.
+    ctx.client.add_schedule(
+        &ctx.bob,
+        &40_000_000,
+        &START,
+        &ONE_YEAR_SECS,
+        &FOUR_YEARS_SECS,
+    );
+    assert_eq!(ctx.client.get_total_vesting_allocated(), 100_000_000);
+
+    assert_eq!(
+        ctx.client
+            .try_add_schedule(&charlie, &1, &START, &ONE_YEAR_SECS, &FOUR_YEARS_SECS,),
+        Err(Ok(Error::InsufficientFloat))
+    );
+}
+
+#[test]
+fn claim_vested_decrements_total_vesting_allocated() {
+    let ctx = setup();
+    ctx.client.add_schedule(
+        &ctx.alice,
+        &4_000_000,
+        &START,
+        &ONE_YEAR_SECS,
+        &FOUR_YEARS_SECS,
+    );
+    assert_eq!(ctx.client.get_total_vesting_allocated(), 4_000_000);
+
+    set_time(&ctx, START + 2 * ONE_YEAR_SECS);
+    assert_eq!(ctx.client.claim_vested(&ctx.alice), 2_000_000);
+    assert_eq!(ctx.client.get_total_vesting_allocated(), 2_000_000);
+
+    set_time(&ctx, START + FOUR_YEARS_SECS);
+    assert_eq!(ctx.client.claim_vested(&ctx.alice), 2_000_000);
+    assert_eq!(ctx.client.get_total_vesting_allocated(), 0);
+}

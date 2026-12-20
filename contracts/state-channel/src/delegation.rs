@@ -52,6 +52,12 @@ impl DelegationCertificate {
         expected_master: &BytesN<32>,
         expected_channel_id: u64,
     ) -> Result<(), Error> {
+        // A zero expiration is not a valid ledger height: reject it as a
+        // structural precondition before any signature verification.
+        if self.expires_at_ledger == 0 {
+            return Err(Error::InvalidAmount);
+        }
+
         // Master public key must match expected channel master
         if self.master_pubkey != *expected_master {
             return Err(Error::Unauthorized);

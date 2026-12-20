@@ -191,6 +191,36 @@ fn later_refund_restarts_the_delay() {
 }
 
 #[test]
+fn failed_sweep_leaves_contract_unlocked() {
+    let s = setup();
+    let pref = payment_ref(&s.env, 7);
+    let paid_at = s.env.ledger().sequence();
+    refund(&s, &pref, PAYMENT - 42);
+
+    // Early validation errors must not leave the reentrancy lock held.
+    assert_eq!(
+        s.client.try_sweep_dust(&pref),
+        Err(Ok(Error::TimelockNotExpired))
+    );
+    assert_eq!(
+        s.client.try_sweep_dust(&payment_ref(&s.env, 9)),
+        Err(Ok(Error::RefundNotFound))
+    );
+    let locked = s.env.as_contract(&s.vault, || {
+        s.env
+            .storage()
+            .instance()
+            .get(&accensa_common::reentrancy::ReentrancyDataKey::Lock)
+            .unwrap_or(false)
+    });
+    assert!(!locked);
+
+    // A later valid sweep still succeeds.
+    advance_past_delay(&s.env, paid_at);
+    assert_eq!(s.client.sweep_dust(&pref), 42);
+}
+
+#[test]
 fn unknown_payment_ref_is_rejected() {
     let s = setup();
     assert_eq!(

@@ -9,6 +9,25 @@ When consuming these events, indexers should:
 - Filter by the exact topic tuple documented below.
 - Tolerate any unknown additional fields that may be appended in future non-breaking updates.
 
+### Making a breaking change
+
+The guarantee above holds within a minor version line. A change that would break
+an indexer (a topic tuple, or removing, renaming or retyping a data field) is
+allowed only if the pull request that makes it does all of the following:
+
+1. **Announce it.** Add a `Breaking` entry under `[Unreleased]` in
+   [`CHANGELOG.md`](../CHANGELOG.md), and a note on this page giving the old and
+   the new shape of every affected event.
+2. **Version it.** Name the release that carries it, following
+   [`RELEASING.md`](./RELEASING.md): a new **minor** version while below
+   `1.0.0`, a new **major** version after.
+3. **Support the migration.** A deployed contract keeps emitting the shape it
+   was built with until it is upgraded or replaced. The release notes must list
+   both shapes so indexers can decode each contract by the version it runs, and
+   the old shape stays documented here for at least one further minor release.
+
+A change that skips any of these is a defect, not an exception.
+
 ---
 
 ## `ReceiptAnchor` Events
@@ -17,10 +36,20 @@ When consuming these events, indexers should:
 event therefore carries a leading `shard_id` topic: each `shard_id` owns an
 independent batch stream, so `batch_id` alone does not identify a batch.
 
-> **Breaking change (unreleased):** `AnchorEvent` and `PruneEvent` gained a
+> **Breaking change, to ship in `0.4.0`:** `AnchorEvent` and `PruneEvent` gained a
 > leading `shard_id` topic. An indexer filtering on the previous two-element
 > tuples matches nothing. Filter on `("anchor_event", shard_id, batch_id)` and
 > read `shard_id` from the topics, not the data map.
+>
+> | Event | Up to `0.3.0` | From `0.4.0` |
+> |---|---|---|
+> | `AnchorEvent` | `("anchor_event", batch_id)` | `("anchor_event", shard_id, batch_id)` |
+> | `PruneEvent` | `("prune_event", start_batch_id)` | `("prune_event", shard_id, start_batch_id)` |
+>
+> This change predates the process above and was recorded here without a version
+> or a changelog entry; both are now added. Builds from `main` made since the
+> change still report version `0.3.0`, so for those the version does not tell
+> the two shapes apart.
 
 ### 1. `AnchorEvent`
 Emitted when a new batch of receipts is anchored by the merchant.
@@ -133,14 +162,14 @@ record, preserving the complete `BatchRecord` including its Merkle root.
 
 ## `RefundVault` Events
 
-### 7. `DepositEvent`
+### 8. `DepositEvent`
 Emitted when the merchant tops up the vault's float.
 
 - **Topics**: `("deposit_event", from: Address)`
 - **Data Map**:
   - `amount` (`i128`): The amount deposited (in the token's smallest unit).
 
-### 8. `RefundEvent`
+### 9. `RefundEvent`
 Emitted when a payment is refunded to an agent. A `claim_batch` or
 `process_batch` call emits one `RefundEvent` per applied claim, in claim order
 (the same event as a single `refund`). A claim that fails emits no event — in
@@ -154,11 +183,11 @@ not applied and reported as `false` in the returned `Vec<bool>`.
   - `cumulative_refunded` (`i128`): The running total across all refunds for this `payment_ref` (pre-fee), so an indexer knows the state without summing history.
   - `recipient` (`Address`): The address that received the payout.
   - `ledger` (`u32`): The ledger sequence of the refund.
-- **Fee accounting:** `amount == payout + fee` exactly; the total outflow per claim equals `amount`, so fees never expand the `payment_amount` ceiling or the float check. When a fee is charged and no recipient is configured, the fee defaults to the merchant.
+- **Fee accounting:** The payout paid to `recipient` equals `amount - fee`; the total outflow per claim equals `amount`, so fees never expand the `payment_amount` ceiling or the float check. When a fee is charged and no recipient is configured, the fee defaults to the merchant.
 
 *Note: `fee` and `cumulative_refunded` are appended fields; per the stability policy, indexers must tolerate them rather than expect the historical `(amount, recipient, ledger)` shape.*
 
-### 9. `BatchRefundEvent`
+### 10. `BatchRefundEvent`
 Emitted once per `process_batch` call instead of one `RefundEvent` per item.
 Keeping the batch to a single compact event is what lets 50+ refunds fit inside
 a transaction's 16 KiB contract-event budget (a per-refund event would cap
@@ -173,20 +202,20 @@ batches at ~30).
 *Per-item outcomes are not persisted in the event; call `get_refund(payment_ref)`
 to inspect a refund record.*
 
-### 10. `WithdrawEvent`
+### 11. `WithdrawEvent`
 Emitted when the merchant withdraws funds from the float.
 
 - **Topics**: `("withdraw_event", to: Address)`
 - **Data Map**:
   - `amount` (`i128`): The amount withdrawn (in the token's smallest unit).
 
-### 11. `PauseEvent`
+### 12. `PauseEvent`
 Emitted when the merchant pauses the vault, halting deposits, refunds and withdrawals.
 
 - **Topics**: `("pause_event", ledger: u32)`
 - **Data Map**: *(empty)*
 
-### 12. `UnpauseEvent`
+### 13. `UnpauseEvent`
 Emitted when the merchant unpauses the vault.
 
 - **Topics**: `("unpause_event", ledger: u32)`
@@ -194,7 +223,7 @@ Emitted when the merchant unpauses the vault.
 
 The `ledger` topic lets an indexer reconstruct pause windows from the event log alone: a vault is paused between a `pause_event` and the next `unpause_event`.
 
-### 13. `RefundWindowUpdatedEvent`
+### 14. `RefundWindowUpdatedEvent`
 Emitted when the merchant changes the refund window.
 
 - **Topics**: `("refund_window_updated_event", previous_window: u32, new_window: u32)`
@@ -202,7 +231,7 @@ Emitted when the merchant changes the refund window.
 
 Both values are carried so a reader can tell whether a refund rejected at a given ledger was rejected under the old rule or the new one.
 
-### 14. `OraclePolicySetEvent`
+### 15. `OraclePolicySetEvent`
 Emitted when the merchant installs (or replaces) the dynamic oracle policy
 that gates refunds.
 
@@ -215,7 +244,7 @@ that gates refunds.
 The data map carries the full condition, so an indexer can reconstruct the
 policy in force from the event log alone.
 
-### 15. `OraclePolicyClearedEvent`
+### 16. `OraclePolicyClearedEvent`
 Emitted when the merchant removes the dynamic oracle policy, restoring purely
 time-window-based refunds.
 
@@ -225,7 +254,7 @@ time-window-based refunds.
 The `feed_id` is the feed of the policy that was in force, captured before it
 was removed, so a reader can correlate the clear with the preceding set event.
 
-### 16. `DustSweptEvent`
+### 17. `DustSweptEvent`
 Emitted when `sweep_dust` recovers the unrefunded remainder of a closed escrow
 (strictly below the dust threshold, closed for more than ~90 days) and deletes
 its refund record.
@@ -315,6 +344,14 @@ guardian.
 - **Data Map**:
   - `previous` (`Option<Address>`): The guardian before the change.
   - `new` (`Option<Address>`): The guardian after the change; `None` = no guardian.
+
+### `QueuePrunedEvent`
+Emitted when `timelock::prune_expired_queue` removes an abandoned queued
+transaction whose execution window elapsed without enough approvals.
+
+- **Topics**: `("queue_pruned_event", queue_id: u64)`
+- **Data Map**:
+  - `caller` (`Address`): The registered signer or per-transaction guardian that pruned the entry.
 
 ---
 
