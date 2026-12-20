@@ -827,5 +827,4 @@ fn default_timelock_delay_matches_48_hours() {
             Err(Error::TimelockExpired)
         );
     });
-
 }
