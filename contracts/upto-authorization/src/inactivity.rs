@@ -14,7 +14,7 @@
 //! # Model
 //!
 //! - **Dormancy = unclaimed for the full window.** An authorization is
-//!   *inactive* when at least [`inactivity_timeout`] ledgers have elapsed since
+//!   *inactive* when more than [`inactivity_timeout`] ledgers have elapsed since
 //!   it was *created* with no `settle` (the default is
 //!   [`DEFAULT_INACTIVITY_LEDGERS`], ~30 days at five seconds a ledger). The
 //!   clock runs from creation, not from the authorization's `expiry`, so a
@@ -37,6 +37,7 @@ use crate::{DataKey, Error};
 
 /// Default inactivity window: ~30 days of ledgers at five seconds per ledger
 /// (`60 * 60 * 24 * 30 / 5`). Matches the contract's TTL horizon.
+/// See `docs/UPTO_INACTIVITY.md` for the deadline and settlement retry examples.
 pub const DEFAULT_INACTIVITY_LEDGERS: u32 = 518_400;
 
 /// The inactivity window, in ledgers. Defaults to
@@ -48,8 +49,8 @@ pub fn inactivity_timeout(env: &Env) -> u32 {
         .unwrap_or(DEFAULT_INACTIVITY_LEDGERS)
 }
 
-/// Admin-only: set the inactivity window, in ledgers. `0` cancels an
-/// authorization as soon as its own expiry passes.
+/// Admin-only: set the inactivity window, in ledgers. With `0`, the buyer
+/// can cancel an unused authorization starting one ledger after creation.
 pub fn set_inactivity_timeout(env: &Env, ledgers: u32) -> Result<(), Error> {
     let admin: Address = env
         .storage()
