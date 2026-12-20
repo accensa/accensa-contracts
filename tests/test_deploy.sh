@@ -236,9 +236,11 @@ NETWORK="testnet"; parse_args
 assert_eq "testnet" "$NETWORK" "no flag preserves default testnet"
 
 setup
-NETWORK="testnet"; assert_exit_nonzero "unknown argument produces error" bash -c 'NETWORK=testnet; parse_args --invalid'
+assert_exit_zero "valid --network testnet succeeds in subshell" bash -c 'NETWORK=testnet; parse_args --network testnet'
 setup
-NETWORK="testnet"; assert_exit_nonzero "--network without value produces error" bash -c 'NETWORK=testnet; parse_args --network'
+assert_output_contains "Error: unknown argument '--invalid'" "unknown argument produces error" bash -c 'NETWORK=testnet; parse_args --invalid'
+setup
+assert_output_contains "Error: --network requires a value" "--network without value produces error" bash -c 'NETWORK=testnet; parse_args --network'
 
 echo ""
 echo "--- validate_pubnet: happy path ---"
@@ -249,17 +251,17 @@ assert_exit_zero "clean tree + main branch + valid pubnet config passes" validat
 setup
 _write_dirty_git
 NETWORK="pubnet"
-assert_exit_nonzero "dirty working tree rejected" bash -c 'NETWORK=pubnet validate_pubnet'
+assert_output_contains "Working tree has uncommitted changes" "dirty working tree rejected" bash -c 'NETWORK=pubnet validate_pubnet'
 
 setup
 _write_wrong_branch_git
 NETWORK="pubnet"
-assert_exit_nonzero "non-main branch rejected" bash -c 'NETWORK=pubnet validate_pubnet'
+assert_output_contains "Current branch is 'feature/my-branch', not 'main'" "non-main branch rejected" bash -c 'NETWORK=pubnet validate_pubnet'
 
 setup
 _write_no_head_git
 NETWORK="pubnet"
-assert_exit_nonzero "cannot determine commit SHA rejected" bash -c 'NETWORK=pubnet validate_pubnet'
+assert_output_contains "Cannot determine commit SHA" "cannot determine commit SHA rejected" bash -c 'NETWORK=pubnet validate_pubnet'
 
 echo ""
 echo "--- pubnet placeholders ---"
