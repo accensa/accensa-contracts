@@ -8,6 +8,7 @@
 //! token interface get a typed error instead of a missing-function trap.
 
 use crate::SbtError;
+use accensa_common::storage::{DEFAULT_TTL_BUMP, DEFAULT_TTL_LOW_WATER};
 use soroban_sdk::{contractevent, contracttype, Address, Env, String};
 
 /// The tier of a soulbound credential.
@@ -127,7 +128,9 @@ pub fn get_sbt_impl(env: &Env, owner: &Address) -> Option<SoulboundToken> {
 pub fn store(env: &Env, owner: &Address, sbt: &SoulboundToken) {
     let key = SbtDataKey::Sbt(owner.clone());
     env.storage().persistent().set(&key, sbt);
-    env.storage().persistent().extend_ttl(&key, 100, 518_400);
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, DEFAULT_TTL_LOW_WATER, DEFAULT_TTL_BUMP);
 }
 
 /// Deletes a credential (revoke) and writes the re-issue-blocking tombstone.
@@ -147,7 +150,7 @@ pub fn burn(env: &Env, owner: &Address) -> Result<SoulboundToken, SbtError> {
     env.storage().persistent().set(&tombstone, &true);
     env.storage()
         .persistent()
-        .extend_ttl(&tombstone, 100, 518_400);
+        .extend_ttl(&tombstone, DEFAULT_TTL_LOW_WATER, DEFAULT_TTL_BUMP);
     Ok(sbt)
 }
 

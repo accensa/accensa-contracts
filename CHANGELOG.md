@@ -15,7 +15,27 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 - **`multisig-account` (issue #1067):** Add `timelock::prune_expired_queue` so a registered signer or the queued transaction's guardian can reclaim storage for expired entries that never reached quorum, clearing approvals and emitting `QueuePrunedEvent`.
 
-- **`treasury` (issue #1068):** Track `TotalVestingAllocated` in instance storage, reject `add_schedule` allocations exceeding uncommitted float with `Error::InsufficientFloat`, and decrement the counter as beneficiaries claim.
+- **`treasury` (issue #1068):** Track `TotalVestingAllocated` in instance storage, reject `add_schedule` allocations exceeding uncommitted float with `Error::InsufficientFloat`, and decrement the counter as beneficiaries claim.- **Docs (issues #1120, #1121, #1122, #1123):** Renumber the RefundVault event reference sections so each number is unique, reword the refund fee note to use emitted fields, state the occupied and retired values in the shared error comment, and use full repository paths in the invariants index. No code or behaviour change.
+- **`refund-vault` (issue #1052):** `sweep_dust` now validates all read-only preconditions before taking the reentrancy lock, and releases it right after the token transfer, so early error returns cannot leave the vault locked.
+
+- **`state-channel` (issue #1053):** `verify_signatures` now rejects empty signer slices with `Error::InvalidSignature` instead of succeeding vacuously.
+
+- **`multisig-account` (issue #1054):** `DEFAULT_TIMELOCK_DELAY` is corrected to 34,560 ledgers (48 hours at ~5s/ledger), and cancelling an already-expired queued transaction now returns `Error::TimelockExpired` (code 19).
+
+- **`refund-policy-time` (issue #1055):** `determine_refund_state` now uses saturating additions for its grace-period and cooldown thresholds, so timestamps near `u64::MAX` expire instead of overflowing.
+- **`common` (issue #1070):** expand the `constant_time_eq` rustdoc with the exact length timing bound (work is linear in `max(a.len(), b.len())`, so secret lengths leak through time and gas) and fixed-width caller guidance; add `docs/CONSTANT_TIME_AUDIT.md` auditing all comparison sites under `contracts/`. No algorithm change.
+
+- **`receipt-anchor` (issue #1069):** expose `incremental_merkle::compute_root` publicly and add `tests/incremental_merkle_parity.rs`, a property suite proving the incremental root matches the ADR-001 batch root and `merkle::fold_proof` for every count 1..=35 and for randomized odd leaf counts.
+- **`deploy.sh` (issues #1158, #1159):** fix deploying `main`. The script now uploads the `ReceiptShard` wasm and passes `shard_wasm_hash` to `ReceiptAnchor.initialize`, passes `VaultInit` to the `RefundVault` constructor, deploys `RefundPolicyTime` when there is a refund window (a windowed vault without it rejects every refund), stops before deploying anything if a wasm is missing, and verifies pubnet deployments by wasm hash instead of a `get_version` function that does not exist. `scripts/check_deploy_args.sh` checks every `deploy` and `invoke` in the script against the contract specs in CI.
+
+- **`receipt-shard` (issue #1157):** `get_shard_diagnostics` no longer miscounts `active_dispute_count` when a batch id ahead of the pruning cursor has no record, for example after `consolidate`. Such a range is read id by id; a clean range is still binary searched.
+- **Breaking (`receipt-anchor` events, ships in 0.4.0, documented for #1139):** `AnchorEvent` and `PruneEvent` carry a leading `shard_id` topic. See [`docs/EVENTS.md`](docs/EVENTS.md) for the old and new tuples.
+
+- **`receipt-anchor`, `refund-vault` (issue #1138):** new read-only `get_version`, which `deploy.sh` now uses to verify a pubnet deployment.
+
+- **`deploy.sh` (issue #1137):** pubnet has no default `TOKEN`; the operator must set it. Testnet and futurenet keep the native-asset default.
+
+- **`reputation`, CI, `deploy.sh` (issues #1172, #1173, #1174, #1175):** the WASM size gate now discovers every `cdylib` workspace member from `Cargo.toml` (keeping the hardcoded list and the `.wasm-budget.json` keys as a union), so `accensa_insurance`, `accensa_oracle`, `accensa_privacy` and `accensa_reputation` are size-checked with measured budgets; an artifact that cannot be read or measured fails the gate instead of reporting size 0. `sha256_of` in `deploy.sh` prints nothing and fails when it cannot hash a file instead of printing `unknown`, and every network now aborts before any `stellar contract deploy` when an artifact hash is missing. The badge store and the dispute tombstone use the shared `accensa_common` persistent TTL policy instead of bare `(100, 518_400)` copies, as do the other reputation call sites. Behaviour is unchanged.
 
 - **`treasury` (issue #1060):** `execute_buyback` and `claim_vested` now hold `accensa_common::reentrancy::ReentrancyGuard`, so a re-entrant DEX router or token is rejected with `Error::ReentrancyBlocked`.
 

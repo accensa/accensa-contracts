@@ -782,3 +782,50 @@ mod queue_pruning_tests {
         });
     }
 }
+
+#[test]
+fn default_timelock_delay_matches_48_hours() {
+    use crate::timelock::{
+        cancel_queued_transaction, execute_queued_transaction, get_queued_transaction,
+        queue_transaction, DEFAULT_TIMELOCK_DELAY,
+    };
+    use soroban_sdk::testutils::Ledger as _;
+
+    let t = setup();
+    t.env.mock_all_auths();
+    let guardian = Address::generate(&t.env);
+    let queue_id = t.env.as_contract(&t.account, || {
+        queue_transaction(
+            &t.env,
+            BytesN::from_array(&t.env, &[9u8; 32]),
+            DEFAULT_TIMELOCK_DELAY,
+            2,
+            guardian.clone(),
+        )
+    });
+    let execution_ledger = t.env.as_contract(&t.account, || {
+        get_queued_transaction(&t.env, queue_id)
+            .unwrap()
+            .execution_ledger
+    });
+    assert_eq!(execution_ledger, 34_560);
+
+    t.env
+        .ledger()
+        .with_mut(|l| l.sequence_number += DEFAULT_TIMELOCK_DELAY - 1);
+    t.env.as_contract(&t.account, || {
+        assert_eq!(
+            execute_queued_transaction(&t.env, queue_id),
+            Err(Error::TimelockNotExpired)
+        );
+    });
+
+    t.env.ledger().with_mut(|l| l.sequence_number += 1);
+    t.env.as_contract(&t.account, || {
+        assert_eq!(
+            cancel_queued_transaction(&t.env, queue_id, &guardian),
+            Err(Error::TimelockExpired)
+        );
+    });
+
+}

@@ -2686,3 +2686,14 @@ mod config_getters_tests {
         assert_eq!(client.try_is_paused(), Err(Ok(Error::NotInitialized)));
     }
 }
+
+/// #1138: `deploy.sh` compares this with the version in Cargo.toml, so it must
+/// be exactly the package version.
+#[test]
+fn get_version_reports_the_package_version() {
+    let (env, client, _merchant, _token) = setup(100);
+    assert_eq!(
+        client.get_version(),
+        soroban_sdk::String::from_str(&env, env!("CARGO_PKG_VERSION"))
+    );
+}
