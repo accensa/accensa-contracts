@@ -378,7 +378,10 @@ mod tests {
     /// 2.67) needs weight 3, i.e. m3 plus one other member. m3 alone (2) or
     /// m1 + m2 (2) fall short.
     fn setup() -> Harness {
-        let env = Env::default();
+        setup_with_env(Env::default())
+    }
+
+    fn setup_with_env(env: Env) -> Harness {
         env.mock_all_auths();
 
         let m1 = Address::generate(&env);
@@ -550,13 +553,18 @@ mod tests {
 
     #[test]
     fn optimistic_deadline_at_high_sequence() {
-        let h = setup();
-        let (target, function, args) = set_value_call(&h.env, &h.target, 7);
-
         // Submit near the ceiling of the ledger sequence range. The deadline
         // saturates at u32::MAX instead of wrapping behind the current ledger.
         let high = u32::MAX - OPTIMISTIC_CHALLENGE_WINDOW + 1;
-        h.env.ledger().set_sequence_number(high);
+        let env = Env::default();
+        env.ledger().with_mut(|l| {
+            l.sequence_number = high;
+            // Keep the host's max-live-until arithmetic within u32 range at
+            // this sequence while still covering the challenge window.
+            l.max_entry_ttl = OPTIMISTIC_CHALLENGE_WINDOW;
+        });
+        let h = setup_with_env(env);
+        let (target, function, args) = set_value_call(&h.env, &h.target, 7);
         let id = h.gov.optimistic_submit(&h.m1, &target, &function, &args);
 
         // The deadline saturates at u32::MAX when the ledger is near the max,
@@ -594,23 +602,6 @@ mod tests {
         assert_eq!(
             h.gov.try_veto_optimistic(&h.m1, &id),
             Err(Ok(Error::AlreadyVetoed))
-        );
-    }
-
-    #[test]
-    fn optimistic_deadline_at_high_sequence() {
-        let h = setup();
-        let (target, function, args) = set_value_call(&h.env, &h.target, 7);
-
-        // Submit near the ceiling of the ledger sequence range. The deadline
-        // saturates at u32::MAX instead of wrapping behind the current ledger.
-        let high = u32::MAX - OPTIMISTIC_CHALLENGE_WINDOW + 1;
-        h.env.ledger().set_sequence_number(high);
-        let id = h.gov.optimistic_submit(&h.m1, &target, &function, &args);
-
-        assert_eq!(
-            h.gov.get_optimistic_proposal(&id).challenge_deadline_ledger,
-            u32::MAX
         );
     }
 }
