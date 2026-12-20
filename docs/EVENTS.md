@@ -9,6 +9,25 @@ When consuming these events, indexers should:
 - Filter by the exact topic tuple documented below.
 - Tolerate any unknown additional fields that may be appended in future non-breaking updates.
 
+### Making a breaking change
+
+The guarantee above holds within a minor version line. A change that would break
+an indexer (a topic tuple, or removing, renaming or retyping a data field) is
+allowed only if the pull request that makes it does all of the following:
+
+1. **Announce it.** Add a `Breaking` entry under `[Unreleased]` in
+   [`CHANGELOG.md`](../CHANGELOG.md), and a note on this page giving the old and
+   the new shape of every affected event.
+2. **Version it.** Name the release that carries it, following
+   [`RELEASING.md`](./RELEASING.md): a new **minor** version while below
+   `1.0.0`, a new **major** version after.
+3. **Support the migration.** A deployed contract keeps emitting the shape it
+   was built with until it is upgraded or replaced. The release notes must list
+   both shapes so indexers can decode each contract by the version it runs, and
+   the old shape stays documented here for at least one further minor release.
+
+A change that skips any of these is a defect, not an exception.
+
 ---
 
 ## `ReceiptAnchor` Events
@@ -17,10 +36,20 @@ When consuming these events, indexers should:
 event therefore carries a leading `shard_id` topic: each `shard_id` owns an
 independent batch stream, so `batch_id` alone does not identify a batch.
 
-> **Breaking change (unreleased):** `AnchorEvent` and `PruneEvent` gained a
+> **Breaking change, to ship in `0.4.0`:** `AnchorEvent` and `PruneEvent` gained a
 > leading `shard_id` topic. An indexer filtering on the previous two-element
 > tuples matches nothing. Filter on `("anchor_event", shard_id, batch_id)` and
 > read `shard_id` from the topics, not the data map.
+>
+> | Event | Up to `0.3.0` | From `0.4.0` |
+> |---|---|---|
+> | `AnchorEvent` | `("anchor_event", batch_id)` | `("anchor_event", shard_id, batch_id)` |
+> | `PruneEvent` | `("prune_event", start_batch_id)` | `("prune_event", shard_id, start_batch_id)` |
+>
+> This change predates the process above and was recorded here without a version
+> or a changelog entry; both are now added. Builds from `main` made since the
+> change still report version `0.3.0`, so for those the version does not tell
+> the two shapes apart.
 
 ### 1. `AnchorEvent`
 Emitted when a new batch of receipts is anchored by the merchant.
