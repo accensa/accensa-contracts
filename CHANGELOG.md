@@ -9,7 +9,13 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
-- **Docs (issues #1120, #1121, #1122, #1123):** Renumber the RefundVault event reference sections so each number is unique, reword the refund fee note to use emitted fields, state the occupied and retired values in the shared error comment, and use full repository paths in the invariants index. No code or behaviour change.
+- **`state-channel` (issue #1064):** `DelegationCertificate::verify` now rejects zero expiration ledgers with `Error::InvalidAmount` before signature verification, and boundary tests cover the inclusive `sequence == expires_at_ledger` expiry transition.
+
+- **`refund-policy-vdf` (issue #1065):** `calculate_slashing_penalty` rejects `penalty > 100` with `Error::InvalidRatio` and keeps checked arithmetic for overflow-safe slashing on extreme amounts.
+
+- **`multisig-account` (issue #1067):** Add `timelock::prune_expired_queue` so a registered signer or the queued transaction's guardian can reclaim storage for expired entries that never reached quorum, clearing approvals and emitting `QueuePrunedEvent`.
+
+- **`treasury` (issue #1068):** Track `TotalVestingAllocated` in instance storage, reject `add_schedule` allocations exceeding uncommitted float with `Error::InsufficientFloat`, and decrement the counter as beneficiaries claim.- **Docs (issues #1120, #1121, #1122, #1123):** Renumber the RefundVault event reference sections so each number is unique, reword the refund fee note to use emitted fields, state the occupied and retired values in the shared error comment, and use full repository paths in the invariants index. No code or behaviour change.
 - **`refund-vault` (issue #1052):** `sweep_dust` now validates all read-only preconditions before taking the reentrancy lock, and releases it right after the token transfer, so early error returns cannot leave the vault locked.
 
 - **`state-channel` (issue #1053):** `verify_signatures` now rejects empty signer slices with `Error::InvalidSignature` instead of succeeding vacuously.

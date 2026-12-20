@@ -345,6 +345,14 @@ guardian.
   - `previous` (`Option<Address>`): The guardian before the change.
   - `new` (`Option<Address>`): The guardian after the change; `None` = no guardian.
 
+### `QueuePrunedEvent`
+Emitted when `timelock::prune_expired_queue` removes an abandoned queued
+transaction whose execution window elapsed without enough approvals.
+
+- **Topics**: `("queue_pruned_event", queue_id: u64)`
+- **Data Map**:
+  - `caller` (`Address`): The registered signer or per-transaction guardian that pruned the entry.
+
 ---
 
 ## `StreamVault` Events

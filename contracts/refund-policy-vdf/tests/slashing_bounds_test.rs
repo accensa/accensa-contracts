@@ -1,5 +1,5 @@
-//! Boundary coverage for `calculate_slashing_penalty` after issue #986
-//! turned its silent clamps into typed rejections.
+//! Boundary coverage for `calculate_slashing_penalty` after issues #986 and
+//! #1065 turned its silent clamps into typed rejections.
 
 use refund_policy_vdf::calculate_slashing_penalty;
 use soroban_sdk::Env;
@@ -11,11 +11,11 @@ fn penalty_above_100_is_rejected() {
     // became a 100 percent slash rather than a rejected config.
     assert_eq!(
         calculate_slashing_penalty(&env, 1_000, 101),
-        Err(accensa_common::Error::InvalidAmount)
+        Err(accensa_common::Error::InvalidRatio)
     );
     assert_eq!(
         calculate_slashing_penalty(&env, 1_000, u32::MAX),
-        Err(accensa_common::Error::InvalidAmount)
+        Err(accensa_common::Error::InvalidRatio)
     );
 }
 

@@ -46,4 +46,6 @@ pub enum Error {
     /// The timelock period has already elapsed, so the queued transaction
     /// can no longer be cancelled.
     TimelockExpired = 19,
+    /// The queue entry has enough approvals to execute and cannot be pruned.
+    QueueNotPrunable = 20,
 }
