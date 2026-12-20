@@ -206,9 +206,11 @@ The script will:
 1. Verify a clean git working tree and the `main` branch.
 2. Build the WASM artifacts.
 3. Display the WASM hashes and require explicit `YES` confirmation.
-4. Deploy and initialize both contracts.
+4. Upload the `ReceiptShard` WASM, then deploy and initialize `ReceiptAnchor`,
+   `RefundPolicyTime` (when there is a refund window) and `RefundVault`.
 5. Write `deployments/pubnet.env` with contract IDs and provenance.
-6. Verify the deployed contract metadata by reading it back.
+6. Verify that the deployed `ReceiptAnchor` and `RefundVault` code matches the
+   built WASM hashes.
 
 ### 3. Record the deployment
 

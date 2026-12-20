@@ -149,20 +149,36 @@ pub(crate) fn record_migration(env: &Env, batch_id: u64, count: u32) {
 ///
 /// The router anchors batch ids in increasing order, so `anchored_ledger` is
 /// non-decreasing across the live range and the expired batches form a
-/// prefix of it. A binary search finds the first still-retained batch in
-/// `O(log n)` storage reads instead of a full scan. A missing record is
-/// treated as expired (it can only sit in the pruned prefix).
-fn count_retained(env: &Env, cursor: u64, high_water: u64) -> u64 {
+/// prefix of it. When the range is clean, a binary search finds the first
+/// still-retained batch in `O(log n)` storage reads.
+///
+/// That search is only valid if every id in the range has a record. An id can
+/// be missing while still ahead of the cursor, for example after
+/// `consolidate` moves a single batch to another shard, or when ids were
+/// skipped while anchoring. A missing id says nothing about which side of
+/// the boundary it is on, so such a range is never searched: every id is read
+/// and only records that exist and are still retained are counted. That costs
+/// `O(n)` reads, bounded by the shard's range.
+///
+/// `live_batches` is what tells the two cases apart: the range is clean only
+/// if it holds as many records as it has ids.
+fn count_retained(env: &Env, cursor: u64, high_water: u64, live_batches: u64) -> u64 {
     let now = env.ledger().sequence();
+    let is_retained = |batch_id: u64| {
+        env.storage()
+            .persistent()
+            .get::<_, BatchRecord>(&DataKey::Batch(batch_id))
+            .is_some_and(|r| now.saturating_sub(r.anchored_ledger) < RETENTION_LEDGERS)
+    };
+
+    if live_batches != high_water - cursor {
+        return (cursor..high_water).filter(|&id| is_retained(id)).count() as u64;
+    }
+
     let (mut lo, mut hi) = (cursor, high_water);
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
-        let retained = env
-            .storage()
-            .persistent()
-            .get::<_, BatchRecord>(&DataKey::Batch(mid))
-            .is_some_and(|r| now.saturating_sub(r.anchored_ledger) < RETENTION_LEDGERS);
-        if retained {
+        if is_retained(mid) {
             hi = mid;
         } else {
             lo = mid + 1;
@@ -209,7 +225,7 @@ impl ReceiptShard {
         let max_merkle_depth = merkle_depth(stats.max_batch_count);
 
         let active_dispute_count = if cursor < high_water {
-            count_retained(&env, cursor, high_water).min(live_batches)
+            count_retained(&env, cursor, high_water, live_batches).min(live_batches)
         } else {
             0
         };

@@ -9,6 +9,9 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
+- **`deploy.sh` (issues #1158, #1159):** fix deploying `main`. The script now uploads the `ReceiptShard` wasm and passes `shard_wasm_hash` to `ReceiptAnchor.initialize`, passes `VaultInit` to the `RefundVault` constructor, deploys `RefundPolicyTime` when there is a refund window (a windowed vault without it rejects every refund), stops before deploying anything if a wasm is missing, and verifies pubnet deployments by wasm hash instead of a `get_version` function that does not exist. `scripts/check_deploy_args.sh` checks every `deploy` and `invoke` in the script against the contract specs in CI.
+
+- **`receipt-shard` (issue #1157):** `get_shard_diagnostics` no longer miscounts `active_dispute_count` when a batch id ahead of the pruning cursor has no record, for example after `consolidate`. Such a range is read id by id; a clean range is still binary searched.
 - **Breaking (`receipt-anchor` events, ships in 0.4.0, documented for #1139):** `AnchorEvent` and `PruneEvent` carry a leading `shard_id` topic. See [`docs/EVENTS.md`](docs/EVENTS.md) for the old and new tuples.
 
 - **`receipt-anchor`, `refund-vault` (issue #1138):** new read-only `get_version`, which `deploy.sh` now uses to verify a pubnet deployment.
