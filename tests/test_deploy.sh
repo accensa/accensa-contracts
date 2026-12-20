@@ -348,6 +348,12 @@ cat > "$MOCK_GIT_DIR/stellar" <<'STELLARMOCK'
 exit 1
 STELLARMOCK
 assert_output_contains "got UNKNOWN" "a failed call is reported, not passed" verify_contract_version RefundVault CID 0.3.0
+echo "--- artifacts required before any deploy ---"
+setup
+eval "$(sed -n '/^require_artifacts()/,/^}/p' "$SCRIPT")"
+export -f require_artifacts
+assert_exit_zero "all artifacts present passes" require_artifacts "$ANCHOR_WASM" "$VAULT_WASM"
+assert_output_contains "receipt_shard.wasm" "missing shard artifact rejected" bash -c 'require_artifacts "$1" "$2"' _ "$ANCHOR_WASM" "$MOCK_TMPDIR/receipt_shard.wasm"
 
 echo ""
 echo "--- sha256_of: hash computation ---"
