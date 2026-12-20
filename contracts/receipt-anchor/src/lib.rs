@@ -1356,6 +1356,8 @@ impl ReceiptAnchor {
 }
 
 #[cfg(test)]
+mod event_specs;
+#[cfg(test)]
 mod fuzz_test;
 #[cfg(test)]
 mod incremental_api_test;
