@@ -77,11 +77,11 @@ fn initialize_twice_fails() {
 fn issue_mints_verified_credential() {
     let s = setup();
     let token_id = s.client.issue(&s.merchant, &1);
-    assert_eq!(token_id, 0);
+    assert_eq!(token_id, 1);
     assert_eq!(s.client.total_sbt(), 1);
 
     let sbt = s.client.get_sbt(&s.merchant).unwrap();
-    assert_eq!(sbt.token_id, 0);
+    assert_eq!(sbt.token_id, 1);
     assert_eq!(sbt.class, CredentialClass::Verified);
     assert_eq!(sbt.issued_at, s.env.ledger().sequence());
     assert!(!sbt.slashed);
@@ -97,7 +97,7 @@ fn issue_emits_issued_event() {
         &s.env,
         &s.client.address,
         std::vec![SbtIssuedEvent {
-            token_id: 0,
+            token_id: 1,
             owner: s.merchant.clone(),
             class: CredentialClass::Trusted,
         }
@@ -109,8 +109,8 @@ fn issue_emits_issued_event() {
 fn token_ids_are_monotonic_across_merchants() {
     let s = setup();
     let other = Address::generate(&s.env);
-    assert_eq!(s.client.issue(&s.merchant, &1), 0);
-    assert_eq!(s.client.issue(&other, &3), 1);
+    assert_eq!(s.client.issue(&s.merchant, &1), 1);
+    assert_eq!(s.client.issue(&other, &3), 2);
     assert_eq!(
         s.client.get_sbt(&other).unwrap().class,
         CredentialClass::Premium
@@ -166,7 +166,7 @@ fn transfer_always_reverts() {
     );
     // Nothing moved, nothing was created.
     assert_eq!(s.client.get_sbt(&buyer), None);
-    assert_eq!(s.client.get_sbt(&s.merchant).unwrap().token_id, 0);
+    assert_eq!(s.client.get_sbt(&s.merchant).unwrap().token_id, 1);
     assert_eq!(s.client.total_sbt(), 1);
 }
 
@@ -207,8 +207,8 @@ fn credentials_cannot_move_between_addresses() {
     // ends up holding *a* credential is a fresh, separate mint by
     // governance — never the merchant's.
     s.client.issue(&attacker, &1);
-    assert_eq!(s.client.get_sbt(&s.merchant).unwrap().token_id, 0);
-    assert_eq!(s.client.get_sbt(&attacker).unwrap().token_id, 1);
+    assert_eq!(s.client.get_sbt(&s.merchant).unwrap().token_id, 1);
+    assert_eq!(s.client.get_sbt(&attacker).unwrap().token_id, 2);
     assert!(sbt_present(&s.env, &s.client.address, &s.merchant));
     assert!(sbt_present(&s.env, &s.client.address, &attacker));
 }
@@ -220,14 +220,14 @@ fn revoke_burns_the_credential() {
     let s = setup();
     s.client.issue(&s.merchant, &1);
     let token_id = s.client.revoke(&s.merchant);
-    assert_eq!(token_id, 0);
+    assert_eq!(token_id, 1);
 
     // The revoke invocation is the last one, so its event is observable.
     assert_emitted(
         &s.env,
         &s.client.address,
         std::vec![SbtRevokedEvent {
-            token_id: 0,
+            token_id: 1,
             owner: s.merchant.clone(),
         }
         .to_xdr(&s.env, &s.client.address)],
@@ -268,14 +268,14 @@ fn slash_flags_the_credential_in_place() {
     let token_id = s
         .client
         .slash(&s.merchant, &SdkString::from_str(&s.env, "fraud"));
-    assert_eq!(token_id, 0);
+    assert_eq!(token_id, 1);
 
     // The slash invocation is the last one, so its event is observable.
     assert_emitted(
         &s.env,
         &s.client.address,
         std::vec![SbtSlashedEvent {
-            token_id: 0,
+            token_id: 1,
             owner: s.merchant.clone(),
             slashed_at: s.env.ledger().sequence(),
             reason: SdkString::from_str(&s.env, "fraud"),
@@ -287,7 +287,7 @@ fn slash_flags_the_credential_in_place() {
     assert!(sbt.slashed);
     assert_eq!(sbt.slashed_at, Some(s.env.ledger().sequence()));
     // Still bound to the same owner and token id.
-    assert_eq!(sbt.token_id, 0);
+    assert_eq!(sbt.token_id, 1);
     assert!(sbt_present(&s.env, &s.client.address, &s.merchant));
 }
 
@@ -426,7 +426,7 @@ fn issue_without_sbt_authority_auth_is_rejected() {
 fn revoke_without_sbt_authority_auth_is_rejected() {
     let s = setup_without_mocked_auth();
     mock_issue_auth(&s, &s.merchant, 1);
-    assert_eq!(s.client.issue(&s.merchant, &1), 0);
+    assert_eq!(s.client.issue(&s.merchant, &1), 1);
 
     // Drop the authority's authorization again before the call under test.
     s.env.mock_auths(&[]);
@@ -434,7 +434,7 @@ fn revoke_without_sbt_authority_auth_is_rejected() {
 
     // The credential is still present and was not burned.
     assert_eq!(s.client.total_sbt(), 1);
-    assert_eq!(s.client.get_sbt(&s.merchant).unwrap().token_id, 0);
+    assert_eq!(s.client.get_sbt(&s.merchant).unwrap().token_id, 1);
     assert!(sbt_present(&s.env, &s.client.address, &s.merchant));
 }
 
@@ -442,7 +442,7 @@ fn revoke_without_sbt_authority_auth_is_rejected() {
 fn slash_without_sbt_authority_auth_is_rejected() {
     let s = setup_without_mocked_auth();
     mock_issue_auth(&s, &s.merchant, 1);
-    assert_eq!(s.client.issue(&s.merchant, &1), 0);
+    assert_eq!(s.client.issue(&s.merchant, &1), 1);
 
     s.env.mock_auths(&[]);
     let reason = SdkString::from_str(&s.env, "fraud");
@@ -484,7 +484,7 @@ fn issue_rejects_a_different_valid_signer_without_changing_storage() {
 fn revoke_rejects_a_different_valid_signer_without_changing_storage() {
     let s = setup_without_mocked_auth();
     mock_issue_auth(&s, &s.merchant, 1);
-    assert_eq!(s.client.issue(&s.merchant, &1), 0);
+    assert_eq!(s.client.issue(&s.merchant, &1), 1);
     let credential = s.client.get_sbt(&s.merchant).unwrap();
     let count = sbt_count(&s.env, &s.client.address);
     let signer = Address::generate(&s.env);
@@ -507,7 +507,7 @@ fn revoke_rejects_a_different_valid_signer_without_changing_storage() {
 fn slash_rejects_a_different_valid_signer_without_changing_storage() {
     let s = setup_without_mocked_auth();
     mock_issue_auth(&s, &s.merchant, 1);
-    assert_eq!(s.client.issue(&s.merchant, &1), 0);
+    assert_eq!(s.client.issue(&s.merchant, &1), 1);
     let credential = s.client.get_sbt(&s.merchant).unwrap();
     let count = sbt_count(&s.env, &s.client.address);
     let signer = Address::generate(&s.env);
@@ -540,7 +540,7 @@ fn bound_authority_can_issue_revoke_and_slash() {
         "issue",
         (s.merchant.clone(), 1u32).into_val(&s.env),
     );
-    assert_eq!(s.client.issue(&s.merchant, &1), 0);
+    assert_eq!(s.client.issue(&s.merchant, &1), 1);
     assert_eq!(sbt_count(&s.env, &s.client.address), Some(1));
     assert_eq!(s.client.total_sbt(), 1);
 
