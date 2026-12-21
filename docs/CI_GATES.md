@@ -32,7 +32,15 @@ the same workspace and WASMs repeatedly. The workflow keeps that shape:
   assertions and the size gate.
 - **Pinned tools** (`SOROBAN_COST_LINTER_TAG`, `DYLINT_VERSION`,
   `SOROBAN_BUDGET_ASSERT_REF`, `cargo-deny` 0.20.2, Stellar CLI 28.1.0 with
-  a checksum) avoid surprise toolchain work on pull requests.
+  a checksum) avoid surprise toolchain work on pull requests. The two
+  Tollcraft tools install from the exact commit their tag points to
+  (`SOROBAN_COST_LINTER_REV`, `SOROBAN_BUDGET_ASSERT_REV`), so moving a tag
+  cannot change what CI runs. Bump the tag and the commit together.
+- **Pinned sources.** Third-party actions are pinned to commit SHAs (the tag
+  is kept as a comment, and Dependabot updates both), and the optional
+  `budget_macros` dependency uses a fixed `rev`, not `branch = "main"`, so a
+  change merged into soroban-budget-assert reaches this repo only through a
+  reviewed bump here.
 - **Merge-only work** (Tier B network budget report, `cargo-budget-report`
   install) is skipped on pull requests.
 - **Superseded runs are cancelled** for non-`main` refs, so rapid pushes do

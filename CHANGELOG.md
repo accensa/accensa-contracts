@@ -17,6 +17,8 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 - **`upto-authorization` (issue #1183):** the `Error::NotInactive` documentation names `created_ledger + inactivity_timeout`, the rule `cancel_inactive_escrow` applies.
 
+- **CI / supply chain:** Third-party GitHub Actions are pinned to commit SHAs, the optional `budget_macros` dependency is pinned to a fixed `rev` instead of soroban-budget-assert's `main` branch, and the cost-linter and budget-report CI installs use the exact commit their release tag points to. No build output changes; `Cargo.lock` keeps the same `budget_macros` commit.
+
 - **`receipt-anchor` (issue #1128):** The always-on receipt event schema test (`event_specs.rs`) now actually asserts the canonical `(receipt, action, anchor_id)` topic tuple and the full typed data map for both the `anchor` and `prune` events, and is wired into the test build. It previously asserted nothing and was never compiled.
 
 - **`oracle` (issue #1135):** `set_round_data` now rejects a round whose `updated_at` is ahead of the current ledger with the new `Error::FutureRound` (code 8). A future-dated round otherwise read as perpetually fresh, freezing the feed on one answer. Read-path staleness arithmetic is unchanged.
