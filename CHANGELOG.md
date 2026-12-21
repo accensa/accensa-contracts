@@ -9,6 +9,12 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
+- **`governance` (issue #1166):** `enable_timelock` now returns `Error::AlreadyExecuted` when the timelock is already on, without writing state or publishing a second `TimelockEnabled` event. The first call still publishes the event once.
+
+- **`cross-chain` (issue #1165):** `get_next_sequence` now returns `Error::NotInitialized` on an uninitialized bridge instead of reporting `1`, matching `get_token` and `get_admin`. `withdraw_to_evm` also fails with `Error::NotInitialized` before burning tokens when the sequence is unset; a live bridge keeps issuing the same sequence values.
+
+- **`multisig-account` (issue #1164):** `set_daily_limit` and `authorize_within_limits` now extend the instance TTL with `accensa_common::storage::extend_instance_ttl_default` after writing daily-limit and spending records, so an account used only for sub-threshold spends no longer archives its instance while in use. Failed paths do not extend.
+
 - **CI / supply chain:** Third-party GitHub Actions are pinned to commit SHAs, the optional `budget_macros` dependency is pinned to a fixed `rev` instead of soroban-budget-assert's `main` branch, and the cost-linter and budget-report CI installs use the exact commit their release tag points to. No build output changes; `Cargo.lock` keeps the same `budget_macros` commit.
 
 - **`receipt-anchor` (issue #1128):** The always-on receipt event schema test (`event_specs.rs`) now actually asserts the canonical `(receipt, action, anchor_id)` topic tuple and the full typed data map for both the `anchor` and `prune` events, and is wired into the test build. It previously asserted nothing and was never compiled.

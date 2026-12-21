@@ -227,7 +227,7 @@ impl CrossChainBridge {
             .storage()
             .instance()
             .get(&DataKey::NextSequence)
-            .unwrap_or(1);
+            .ok_or(Error::NotInitialized)?;
 
         outbound::execute_withdrawal_to_evm(
             &env,
@@ -299,12 +299,14 @@ impl CrossChainBridge {
             .ok_or(Error::NotInitialized)
     }
 
-    /// Returns the sequence number that will be assigned to the next outbound bridge transfer.
-    pub fn get_next_sequence(env: Env) -> u64 {
+    /// Returns the sequence number that will be assigned to the next outbound
+    /// bridge transfer, or `Error::NotInitialized` if the bridge has not been
+    /// initialized.
+    pub fn get_next_sequence(env: Env) -> Result<u64, Error> {
         env.storage()
             .instance()
             .get(&DataKey::NextSequence)
-            .unwrap_or(1)
+            .ok_or(Error::NotInitialized)
     }
 
     /// Returns the bridge admin address, or `Error::NotInitialized` if unset.
