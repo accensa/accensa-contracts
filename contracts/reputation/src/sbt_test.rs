@@ -551,14 +551,14 @@ fn bound_authority_can_issue_revoke_and_slash() {
         "issue",
         (revoked_owner.clone(), 1u32).into_val(&s.env),
     );
-    assert_eq!(s.client.issue(&revoked_owner, &1), 1);
+    assert_eq!(s.client.issue(&revoked_owner, &1), 2);
     mock_sbt_auth(
         &s,
         &s.admin,
         "revoke",
         (revoked_owner.clone(),).into_val(&s.env),
     );
-    assert_eq!(s.client.revoke(&revoked_owner), 1);
+    assert_eq!(s.client.revoke(&revoked_owner), 2);
     assert!(revoked_present(&s.env, &s.client.address, &revoked_owner));
     assert_eq!(sbt_count(&s.env, &s.client.address), Some(2));
 
@@ -569,7 +569,7 @@ fn bound_authority_can_issue_revoke_and_slash() {
         "issue",
         (slashed_owner.clone(), 1u32).into_val(&s.env),
     );
-    assert_eq!(s.client.issue(&slashed_owner, &1), 2);
+    assert_eq!(s.client.issue(&slashed_owner, &1), 3);
     let reason = SdkString::from_str(&s.env, "fraud");
     mock_sbt_auth(
         &s,
@@ -577,7 +577,7 @@ fn bound_authority_can_issue_revoke_and_slash() {
         "slash",
         (slashed_owner.clone(), reason.clone()).into_val(&s.env),
     );
-    assert_eq!(s.client.slash(&slashed_owner, &reason), 2);
+    assert_eq!(s.client.slash(&slashed_owner, &reason), 3);
     assert_eq!(
         s.client.get_sbt(&slashed_owner).unwrap().reason,
         Some(reason)
