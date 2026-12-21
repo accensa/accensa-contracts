@@ -9,6 +9,14 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
+- **`treasury` (issue #1148):** `sweep::calculate_excess` now subtracts the vesting liability (the unclaimed part of every schedule, including schedules that have not started) from the balance before applying the threshold, and `sweep_revenue` reverts with `InsufficientFloat` if the rebalance would leave less liquid than that liability.
+
+- **`privacy` (issue #1150):** New `rotate_stealth_keys` lets a registered owner replace their stealth key pair with their own auth; it emits `StealthKeysRotated` (old and new keys) and adds `StealthError::KeysNotRegistered`. Deposits made under the old keys stay claimable by the old secrets; initial registration remains one-shot.
+
+- **`refund-vault-factory` (issue #1149):** **Breaking for predicted addresses.** `participant_salt` now hashes a length-prefixed encoding (`u32_be(len) ‖ buyer_xdr ‖ u32_be(len) ‖ merchant_xdr`), so every `(buyer, merchant)` pair maps to a different salt and predicted vault address than before. Re-derive addresses before pre-funding. The counter-based salt path is unchanged.
+
+- **`refund-vault-factory` (issue #1151):** The Tier A budget gates in `budget_test.rs` now run (the factory is registered with its constructor arguments and the seed writes run in the factory's context) and carry measured ceilings (`ceil(measured * 1.15)`) instead of the 100M placeholder.
+
 - **CI / supply chain:** Third-party GitHub Actions are pinned to commit SHAs, the optional `budget_macros` dependency is pinned to a fixed `rev` instead of soroban-budget-assert's `main` branch, and the cost-linter and budget-report CI installs use the exact commit their release tag points to. No build output changes; `Cargo.lock` keeps the same `budget_macros` commit.
 
 - **`receipt-anchor` (issue #1128):** The always-on receipt event schema test (`event_specs.rs`) now actually asserts the canonical `(receipt, action, anchor_id)` topic tuple and the full typed data map for both the `anchor` and `prune` events, and is wired into the test build. It previously asserted nothing and was never compiled.
