@@ -285,7 +285,7 @@ fn accrue_internal(env: &Env) -> Result<(), Error> {
 
     if dt > 0 && (t_supplied > 0 || t_borrowed > 0) {
         let util = utilization_ratio(t_borrowed, t_supplied);
-        let br = borrow_rate(util);
+        let br = borrow_rate(util)?;
         let sr = supply_rate(br, util);
         let new_b_idx = accrue_interest(b_idx, br, dt)?;
         let new_s_idx = accrue_supply(s_idx, sr, dt)?;
