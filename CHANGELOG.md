@@ -9,6 +9,12 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
+- **`receipt-shard` (issue #1152):** re-anchoring an existing batch no longer adds its leaves to the lifetime `total_leaves` again. A replacement adds only the leaves beyond those it overwrites. Totals already inflated on a deployed shard are not rewritten.
+
+- **`reputation` (issue #1154):** badge and soulbound token ids now start at 1, so 0 can mean "none". Existing ids are not renumbered; on a live deployment that has minted, the next id skips one number.
+
+- **`treasury`, `insurance` (issues #1153, #1155):** the sweep tests assert the token balance change against the event value, and the insurance module documentation describes per-interaction compounding. No behaviour change.
+
 - **CI / supply chain:** Third-party GitHub Actions are pinned to commit SHAs, the optional `budget_macros` dependency is pinned to a fixed `rev` instead of soroban-budget-assert's `main` branch, and the cost-linter and budget-report CI installs use the exact commit their release tag points to. No build output changes; `Cargo.lock` keeps the same `budget_macros` commit.
 
 - **`receipt-anchor` (issue #1128):** The always-on receipt event schema test (`event_specs.rs`) now actually asserts the canonical `(receipt, action, anchor_id)` topic tuple and the full typed data map for both the `anchor` and `prune` events, and is wired into the test build. It previously asserted nothing and was never compiled.
