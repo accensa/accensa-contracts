@@ -14,7 +14,7 @@
 //! # Model
 //!
 //! - **Dormancy = unclaimed for the full window.** An authorization is
-//!   *inactive* when at least [`inactivity_timeout`] ledgers have elapsed since
+//!   *inactive* when more than [`inactivity_timeout`] ledgers have elapsed since
 //!   it was *created* with no `settle` (the default is
 //!   [`DEFAULT_INACTIVITY_LEDGERS`], ~30 days at five seconds a ledger). The
 //!   clock runs from creation, not from the authorization's `expiry`, so a

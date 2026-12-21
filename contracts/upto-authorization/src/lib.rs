@@ -563,7 +563,7 @@ impl UptoAuthorization {
     /// Buyer-triggered cancellation of a dormant payment authorization
     /// (issue #435).
     ///
-    /// Once at least `inactivity_timeout` ledgers have elapsed since the
+    /// Once more than `inactivity_timeout` ledgers have elapsed since the
     /// authorization was created with no `settle`, the buyer may release their
     /// own locked allowance and delete the dead record, without any
     /// merchant/facilitator signature. Returns the cap that was released.
