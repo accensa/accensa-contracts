@@ -37,7 +37,7 @@
 # https://lab.stellar.org/network-limits (mainnet, 2025; testnet tracks these
 # closely and they are validator-tunable):
 #   CPU instructions : 100,000,000
-#   Memory bytes     :  40,000,000
+#   Memory bytes     :  41,943,040  (40 MiB, a binary unit)
 #   Read bytes       :     200,000
 #   Write bytes      :      66,000
 # (Ledger-entry access counts are also capped — 40 reads / 25 writes per tx —

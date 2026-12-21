@@ -53,7 +53,10 @@ pub struct ShardDiagnostics {
     pub active_dispute_count: u64,
     /// Deepest Merkle tree ever anchored here, `⌈log₂(max batch count)⌉`.
     pub max_merkle_depth: u32,
-    /// Persistent storage entries the shard is paying rent for.
+    /// Storage entries the shard pays rent for: one persistent entry per live
+    /// batch, plus the contract instance entry, which holds every instance key
+    /// (range, pruning cursor, counters, bounties). The shared WASM code entry
+    /// is not counted.
     pub storage_entries: u64,
     /// `true` when every internal invariant holds (see
     /// [`ReceiptShard::get_shard_diagnostics`]).
@@ -247,7 +250,7 @@ impl ReceiptShard {
             total_leaves,
             active_dispute_count,
             max_merkle_depth,
-            storage_entries: live_batches,
+            storage_entries: live_batches.saturating_add(1),
             consistent,
         })
     }
