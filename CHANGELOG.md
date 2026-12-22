@@ -9,6 +9,12 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
+- **`receipt-shard` (issue #1143):** `ShardDiagnostics::storage_entries` now counts the entries the shard pays rent for, one per live batch plus the contract instance entry. It previously repeated `live_batches`, so every reading is now one higher. The struct's shape is unchanged.
+
+- **`refund-vault-factory` (issue #1142):** Removed the unused `fee::extract_fee` helper (the vault computes fees in its own crate) and added boundary tests for `validate_fee_cap`.
+
+- **Docs (issues #1140, #1141):** The architecture diagrams show the current `anchor_batch` (with `shard_id`) and `refund` (with `vdf_proof`) arguments, and `budget.toml` states the same 41,943,040-byte memory limit as the benchmark page.
+
 - **`treasury` (issue #1148):** `sweep::calculate_excess` now subtracts the vesting liability (the unclaimed part of every schedule, including schedules that have not started) from the balance before applying the threshold, and `sweep_revenue` reverts with `InsufficientFloat` if the rebalance would leave less liquid than that liability.
 
 - **`privacy` (issue #1150):** New `rotate_stealth_keys` lets a registered owner replace their stealth key pair with their own auth; it emits `StealthKeysRotated` (old and new keys) and adds `StealthError::KeysNotRegistered`. Deposits made under the old keys stay claimable by the old secrets; initial registration remains one-shot.
