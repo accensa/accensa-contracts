@@ -256,8 +256,14 @@ mod tests {
             let sweep_time = h.env.ledger().timestamp() + DEFAULT_SWEEP_INTERVAL_SECS;
             h.env.ledger().set_timestamp(sweep_time);
 
+            let token = token::Client::new(&h.env, &h.token);
+            let before = token.balance(&h.contract_id);
             let swept = sweep_revenue(&h.env).unwrap();
             assert_eq!(swept, 0);
+            // With no allocation configured the sweep is a stated no-op: no
+            // token moves, though the sweep still counts as having run.
+            assert_eq!(before - token.balance(&h.contract_id), swept);
+            assert_eq!(before, 60_000);
 
             let config = get_sweep_config(&h.env).unwrap();
             assert_eq!(config.last_sweep, sweep_time);
@@ -304,18 +310,23 @@ mod tests {
             let sweep_time = h.env.ledger().timestamp() + DEFAULT_SWEEP_INTERVAL_SECS;
             h.env.ledger().set_timestamp(sweep_time);
 
+            let token = token::Client::new(&h.env, &h.token);
+            let balance_before = token.balance(&h.contract_id);
             let deployed_before = strategies::deployed_total(&h.env);
             let swept = sweep_revenue(&h.env).unwrap();
+            let moved = balance_before - token.balance(&h.contract_id);
             let deployed_after = strategies::deployed_total(&h.env);
             let delta = deployed_after - deployed_before;
 
             assert_eq!(swept, 48_000);
             assert_eq!(swept, delta);
+            assert_eq!(moved, 48_000, "the tokens must leave the treasury");
+            assert_eq!(token.balance(&strategy), moved);
 
             let events = h.env.events().all().filter_by_contract(&h.contract_id);
             let expected = RevenueSweptEvent {
                 timestamp: sweep_time,
-                swept_amount: delta,
+                swept_amount: moved,
                 new_last_sweep: sweep_time,
             }
             .to_xdr(&h.env, &h.contract_id);
