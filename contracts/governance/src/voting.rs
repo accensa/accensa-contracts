@@ -1,19 +1,18 @@
 //! Quadratic voting weight calculation and proposal tallying.
 //!
-//! Voting power is calculated as the integer square root of deposited
-//! governance tokens (`sqrt(deposit)`), preventing single-whale
-//! domination in protocol decision making.
+//! For a positive deposit, voting weight is `isqrt(deposit + locked_power)`.
+//! Without a lock, this reduces to `isqrt(deposit)`.
 
 use soroban_sdk::{Address, Env};
 
 use crate::math::isqrt_i128;
 use crate::DataKey;
 
-/// Calculate the quadratic voting weight for a member based on their
-/// deposited governance tokens.
+/// Returns zero if the member has no positive deposit.
 ///
-/// Returns `sqrt(deposit)` where `deposit` is the stored token balance
-/// for the member. Returns `0` if the member is not registered.
+/// Otherwise, returns `isqrt(deposit + locked_power)` using saturating addition.
+/// [`crate::vetoken::voting_power`] supplies the time-weighted lock contribution,
+/// which is zero without a lock.
 pub fn quadratic_weight(env: &Env, member: &Address) -> u64 {
     let deposit: i128 = env
         .storage()
@@ -49,7 +48,7 @@ pub fn accumulate_quadratic_weight(proposal: &mut crate::Proposal, weight: u64, 
 /// Register a member's deposit for quadratic voting.
 ///
 /// Must be called during initialization or by an authorized admin.
-/// The deposit amount determines the member's voting power as `sqrt(deposit)`.
+/// [`quadratic_weight`] combines this deposit with the member's locked power.
 pub fn register_deposit(env: &Env, member: &Address, deposit: i128) {
     env.storage()
         .persistent()

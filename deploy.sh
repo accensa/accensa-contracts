@@ -256,6 +256,36 @@ compute_artifact_hashes() {
   return 0
 }
 
+# Back up an existing deployment pointer before it is overwritten (#1042).
+# Non-destructive: the file is copied, never moved. Prints the backup path on
+# stdout (empty when there was nothing to back up) and a human line on stderr,
+# so a caller can capture the path with `$(...)`. Safe to call from tests.
+backup_env_file() {
+  local out_file="$1" backup=""
+  if [ -f "$out_file" ]; then
+    backup="$out_file.bak.$(date +%s)"
+    cp "$out_file" "$backup"
+    echo "Backed up previous $out_file -> $backup" >&2
+  fi
+  printf '%s' "$backup"
+}
+
+# Print a concise unified diff of the recorded VALUES between two env files,
+# ignoring comment/header lines (which always carry a fresh timestamp and
+# commit) so only changed contract ids, versions and WASM hashes show (#1042).
+# Prints nothing and returns 0 when the values are identical. Safe from tests.
+diff_env_values() {
+  local old="$1" new="$2"
+  diff -u <(grep -v '^#' "$old") <(grep -v '^#' "$new") || true
+}
+
+# Whether post-deployment version verification runs for a network (#1043).
+# Verification runs on both testnet and pubnet; a stale-bytecode testnet deploy
+# must not pass silently. Returns 0 (verify) or 1 (skip). Safe from tests.
+should_verify_network() {
+  [ "$1" = "pubnet" ] || [ "$1" = "testnet" ]
+}
+
 # Parse command-line arguments.  Safe to call from tests.
 parse_args() {
   while [ $# -gt 0 ]; do
@@ -495,6 +525,13 @@ OUT_FILE="$OUT_DIR/$NETWORK.env"
 HISTORY_FILE="$OUT_DIR/$NETWORK.history.env"
 DEPLOY_TS=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 
+# Before overwriting the current pointer, preserve the previous one (#1042).
+# The append-only history file below keeps the full record, but a timestamped
+# backup of the pointer itself gives operators an immediate, single-file
+# rollback reference if a redeploy writes an unintended WASM revision or
+# contract id. The backup is made only when a pointer already exists.
+PREV_OUT_FILE="$(backup_env_file "$OUT_FILE")"
+
 # "Current" pointer: the ids the dashboard reads, rewritten on every deploy so
 # the live addresses are trivial to find. The variable names are a consumed
 # contract and must not change. See DEPLOYMENTS.md.
@@ -513,6 +550,20 @@ RECEIPT_ANCHOR_WASM_HASH=$ANCHOR_HASH
 REFUND_VAULT_VERSION=$VAULT_VERSION
 REFUND_VAULT_WASM_HASH=$VAULT_HASH
 EOF
+
+# Concise diff of the recorded VALUES (comment/header lines, which always carry
+# a fresh timestamp and commit, are excluded) so a redeploy shows exactly which
+# contract ids, versions or WASM hashes changed. `diff` exits non-zero when the
+# files differ -- expected here -- so it must not trip `set -e`.
+if [ -n "$PREV_OUT_FILE" ]; then
+  env_diff="$(diff_env_values "$PREV_OUT_FILE" "$OUT_FILE")"
+  if [ -n "$env_diff" ]; then
+    echo "Changes from the previous $NETWORK deployment record:"
+    printf '%s\n' "$env_diff"
+  else
+    echo "No value changes from the previous $NETWORK deployment record."
+  fi
+fi
 
 # Append-only trail: a redeploy must never erase the record of the one before
 # it (#1134). Each deploy appends one dated block, so the file is the full
@@ -548,13 +599,17 @@ echo "Explorer: https://stellar.expert/explorer/$NETWORK/contract/$ANCHOR_ID"
 echo "          https://stellar.expert/explorer/$NETWORK/contract/$VAULT_ID"
 
 # ---------------------------------------------------------------------------
-# Post-deployment verification (pubnet only)
+# Post-deployment verification (testnet and pubnet)
 # ---------------------------------------------------------------------------
-if [ "$NETWORK" = "pubnet" ]; then
+# Runs on testnet as well as pubnet (#1043): a testnet deploy built from stale
+# bytecode or a mismatched workspace used to print the success banner without
+# ever confirming the deployed contract reports the built version. Verifying on
+# both networks catches a bytecode/version mismatch immediately and aborts with
+# a non-zero exit instead of passing silently.
+if should_verify_network "$NETWORK"; then
   echo ""
   echo "🔍 Verifying deployed contract code..."
   verify_ok=true
-  fetched=$(mktemp)
 
   verify_contract_version "ReceiptAnchor" "$ANCHOR_ID" "$ANCHOR_VERSION" || verify_ok=false
   verify_contract_version "RefundVault" "$VAULT_ID" "$VAULT_VERSION" || verify_ok=false
@@ -569,6 +624,6 @@ if [ "$NETWORK" = "pubnet" ]; then
   echo "✅ Deployed contract code matches the built artifacts"
   echo ""
   echo "==========================================================="
-  echo "✅ PUBNET DEPLOYMENT VERIFIED"
+  echo "✅ $(printf '%s' "$NETWORK" | tr '[:lower:]' '[:upper:]') DEPLOYMENT VERIFIED"
   echo "==========================================================="
 fi

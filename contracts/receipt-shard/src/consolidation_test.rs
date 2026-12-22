@@ -306,7 +306,7 @@ fn test_diagnostics_record_anchor_and_removals() {
     let d2 = source.get_shard_diagnostics();
     assert_eq!(d2.live_batches, 1);
     assert_eq!(d2.live_leaves, 60);
-    assert_eq!(d2.total_leaves, 100);
+    assert_eq!(d2.total_leaves, 60);
 
     // Record removals with count == 0 is no-op
     env.as_contract(&source.address, || {
@@ -323,5 +323,5 @@ fn test_diagnostics_record_anchor_and_removals() {
     let d4 = source.get_shard_diagnostics();
     assert_eq!(d4.live_batches, 0);
     assert_eq!(d4.live_leaves, 0);
-    assert_eq!(d4.total_leaves, 100);
+    assert_eq!(d4.total_leaves, 60);
 }

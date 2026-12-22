@@ -75,6 +75,8 @@ pub enum StealthError {
     DepositNotFound = 5,
     /// The Schnorr proof does not verify.
     InvalidSignature = 6,
+    /// The account has no registered keys to rotate.
+    KeysNotRegistered = 7,
 }
 
 /// Storage keys of this module.
@@ -114,6 +116,19 @@ pub struct StealthKeysRegistered {
     pub owner: Address,
     pub spend_pub: BytesN<64>,
     pub view_pub: BytesN<64>,
+}
+
+/// Emitted when an owner replaces their registered keys. Carries both the old
+/// and the new keys so a scanner knows which deposits belong to which epoch.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StealthKeysRotated {
+    #[topic]
+    pub owner: Address,
+    pub old_spend_pub: BytesN<64>,
+    pub old_view_pub: BytesN<64>,
+    pub new_spend_pub: BytesN<64>,
+    pub new_view_pub: BytesN<64>,
 }
 
 /// Emitted for every deposit. Recipients scan these: `ephemeral_pub` is the
@@ -305,6 +320,63 @@ impl Privacy {
             owner,
             spend_pub,
             view_pub,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Replace the caller's registered keys, e.g. after a view key leaked.
+    ///
+    /// Only `owner` can rotate (their auth, never the admin's), and only after
+    /// an initial [`Self::register_stealth_keys`], which stays one-shot.
+    /// Buyers reading the registry from now on derive addresses from the new
+    /// keys.
+    ///
+    /// **Deposits made under the old keys** are unaffected: each deposit is
+    /// stored with its own stealth key and [`Self::stealth_claim`] verifies
+    /// the proof against that key, never against the registry. They stay
+    /// claimable by whoever holds the old secrets (`p = s_old + t`), so the
+    /// owner must keep the old spend and view secrets until those deposits are
+    /// claimed. Whoever holds the leaked old *view* key can still recognise
+    /// them, but cannot spend without the old spend key. Scanners should
+    /// check both key epochs; [`StealthKeysRotated`] carries both.
+    ///
+    /// # Errors
+    /// - [`StealthError::InvalidPoint`] if either new key is not a valid
+    ///   non-zero BN254 G1 point.
+    /// - [`StealthError::KeysNotRegistered`] if `owner` never registered.
+    pub fn rotate_stealth_keys(
+        env: Env,
+        owner: Address,
+        new_spend_pub: BytesN<64>,
+        new_view_pub: BytesN<64>,
+    ) -> Result<(), StealthError> {
+        owner.require_auth();
+        if !is_valid_point(&env, &new_spend_pub) || !is_valid_point(&env, &new_view_pub) {
+            return Err(StealthError::InvalidPoint);
+        }
+        let key = StealthKey::Keys(owner.clone());
+        let old: StealthKeys = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .ok_or(StealthError::KeysNotRegistered)?;
+        env.storage().persistent().set(
+            &key,
+            &StealthKeys {
+                spend_pub: new_spend_pub.clone(),
+                view_pub: new_view_pub.clone(),
+            },
+        );
+        let ttl = accensa_common::storage::DEFAULT_TTL_BUMP.min(env.storage().max_ttl());
+        env.storage().persistent().extend_ttl(&key, ttl, ttl);
+
+        StealthKeysRotated {
+            owner,
+            old_spend_pub: old.spend_pub,
+            old_view_pub: old.view_pub,
+            new_spend_pub,
+            new_view_pub,
         }
         .publish(&env);
         Ok(())
@@ -673,6 +745,124 @@ mod tests {
             );
         }
         assert!(s.client.get_stealth_keys(&s.merchant).is_none());
+    }
+
+    #[test]
+    fn keys_rotate_and_the_new_view_key_scans_new_deposits() {
+        let s = setup();
+        let old = wallet(&s.env, 11, 22);
+        let new = wallet(&s.env, 33, 44);
+        s.client
+            .register_stealth_keys(&s.merchant, &old.spend_pub, &old.view_pub);
+        s.client
+            .rotate_stealth_keys(&s.merchant, &new.spend_pub, &new.view_pub);
+
+        let stored = s.client.get_stealth_keys(&s.merchant).unwrap();
+        assert_eq!(stored.spend_pub, new.spend_pub);
+        assert_eq!(stored.view_pub, new.view_pub);
+        // Registration itself is still one-shot.
+        assert_eq!(
+            s.client
+                .try_register_stealth_keys(&s.merchant, &old.spend_pub, &old.view_pub),
+            Err(Ok(StealthError::KeysAlreadyRegistered))
+        );
+
+        // A buyer reading the registry now derives from the new keys, and
+        // only the new view key recognises the deposit.
+        let (commitment, ephemeral_pub, stealth_pub) = fund(&s, &new, 31337, 750);
+        assert_eq!(
+            scan_stealth_address(&s.env, &new.spend_pub, &new.view_secret, &ephemeral_pub),
+            stealth_pub
+        );
+        assert_ne!(
+            scan_stealth_address(&s.env, &old.spend_pub, &old.view_secret, &ephemeral_pub),
+            stealth_pub
+        );
+        let p = stealth_private_key(&s.env, &new.spend_secret, &new.view_secret, &ephemeral_pub);
+        let (nonce_point, response) = prove(&s, &p, &stealth_pub, &commitment, &s.recipient, 4242);
+        s.client
+            .stealth_claim(&commitment, &s.recipient, &nonce_point, &response);
+        assert_eq!(s.balance(&s.recipient), 750);
+    }
+
+    #[test]
+    fn deposits_made_under_the_old_keys_are_still_claimable_after_rotation() {
+        let s = setup();
+        let old = wallet(&s.env, 11, 22);
+        let new = wallet(&s.env, 33, 44);
+        s.client
+            .register_stealth_keys(&s.merchant, &old.spend_pub, &old.view_pub);
+        // A buyer deposits under the old keys, then the owner rotates.
+        let (commitment, ephemeral_pub, stealth_pub) = fund(&s, &old, 555, 400);
+        s.client
+            .rotate_stealth_keys(&s.merchant, &new.spend_pub, &new.view_pub);
+
+        let p = stealth_private_key(&s.env, &old.spend_secret, &old.view_secret, &ephemeral_pub);
+        let (nonce_point, response) = prove(&s, &p, &stealth_pub, &commitment, &s.recipient, 77);
+        s.client
+            .stealth_claim(&commitment, &s.recipient, &nonce_point, &response);
+        assert_eq!(s.balance(&s.recipient), 400);
+    }
+
+    #[test]
+    fn rotation_needs_prior_registration_valid_keys_and_the_owners_auth() {
+        let s = setup();
+        let old = wallet(&s.env, 11, 22);
+        let new = wallet(&s.env, 33, 44);
+        assert_eq!(
+            s.client
+                .try_rotate_stealth_keys(&s.merchant, &new.spend_pub, &new.view_pub),
+            Err(Ok(StealthError::KeysNotRegistered))
+        );
+
+        s.client
+            .register_stealth_keys(&s.merchant, &old.spend_pub, &old.view_pub);
+        let zero = BytesN::from_array(&s.env, &[0u8; 64]);
+        assert_eq!(
+            s.client
+                .try_rotate_stealth_keys(&s.merchant, &zero, &new.view_pub),
+            Err(Ok(StealthError::InvalidPoint))
+        );
+        assert_eq!(
+            s.client
+                .try_rotate_stealth_keys(&s.merchant, &new.spend_pub, &zero),
+            Err(Ok(StealthError::InvalidPoint))
+        );
+        assert_eq!(
+            s.client.get_stealth_keys(&s.merchant).unwrap().spend_pub,
+            old.spend_pub
+        );
+
+        // The owner's auth is what is required, and nobody else's.
+        s.client
+            .rotate_stealth_keys(&s.merchant, &new.spend_pub, &new.view_pub);
+        let auths = s.env.auths();
+        assert_eq!(auths.len(), 1);
+        assert_eq!(auths[0].0, s.merchant);
+    }
+
+    #[test]
+    fn rotation_is_recorded_in_the_registry_event() {
+        use soroban_sdk::{testutils::Events as _, Event};
+
+        let s = setup();
+        let old = wallet(&s.env, 11, 22);
+        let new = wallet(&s.env, 33, 44);
+        s.client
+            .register_stealth_keys(&s.merchant, &old.spend_pub, &old.view_pub);
+        s.client
+            .rotate_stealth_keys(&s.merchant, &new.spend_pub, &new.view_pub);
+
+        let expected = StealthKeysRotated {
+            owner: s.merchant.clone(),
+            old_spend_pub: old.spend_pub,
+            old_view_pub: old.view_pub,
+            new_spend_pub: new.spend_pub,
+            new_view_pub: new.view_pub,
+        }
+        .to_xdr(&s.env, &s.client.address);
+        let events = s.env.events().all().filter_by_contract(&s.client.address);
+        assert!(events.events().iter().any(|e| *e == expected));
     }
 
     // ── deposits ────────────────────────────────────────────────────────────
