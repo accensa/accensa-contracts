@@ -9,6 +9,36 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
+- **`receipt-shard` (issue #1143):** `ShardDiagnostics::storage_entries` now counts the entries the shard pays rent for, one per live batch plus the contract instance entry. It previously repeated `live_batches`, so every reading is now one higher. The struct's shape is unchanged.
+
+- **`refund-vault-factory` (issue #1142):** Removed the unused `fee::extract_fee` helper (the vault computes fees in its own crate) and added boundary tests for `validate_fee_cap`.
+
+- **Docs (issues #1140, #1141):** The architecture diagrams show the current `anchor_batch` (with `shard_id`) and `refund` (with `vdf_proof`) arguments, and `budget.toml` states the same 41,943,040-byte memory limit as the benchmark page.
+
+- **`treasury` (issue #1148):** `sweep::calculate_excess` now subtracts the vesting liability (the unclaimed part of every schedule, including schedules that have not started) from the balance before applying the threshold, and `sweep_revenue` reverts with `InsufficientFloat` if the rebalance would leave less liquid than that liability.
+
+- **`privacy` (issue #1150):** New `rotate_stealth_keys` lets a registered owner replace their stealth key pair with their own auth; it emits `StealthKeysRotated` (old and new keys) and adds `StealthError::KeysNotRegistered`. Deposits made under the old keys stay claimable by the old secrets; initial registration remains one-shot.
+
+- **`refund-vault-factory` (issue #1149):** **Breaking for predicted addresses.** `participant_salt` now hashes a length-prefixed encoding (`u32_be(len) ‖ buyer_xdr ‖ u32_be(len) ‖ merchant_xdr`), so every `(buyer, merchant)` pair maps to a different salt and predicted vault address than before. Re-derive addresses before pre-funding. The counter-based salt path is unchanged.
+
+- **`refund-vault-factory` (issue #1151):** The Tier A budget gates in `budget_test.rs` now run (the factory is registered with its constructor arguments and the seed writes run in the factory's context) and carry measured ceilings (`ceil(measured * 1.15)`) instead of the 100M placeholder.
+
+- **`privacy` (issue #1144):** The module docs no longer claim Soroban has no curve ops as the reason the commitment is `sha256(value || blinding)`. Soroban exposes BN254 operations (`stealth` uses them); the hash stays because a Pedersen commitment needs a second generator with unknown discrete log and a real trusted-setup Groth16 circuit, neither of which exists yet. Docs only; no behaviour change.
+
+- **`reputation` (issue #1145):** **Breaking (error codes):** `CreditError::InvalidConfig` moves 7 → 14 and `CreditError::EscrowAlreadyRecorded` moves 8 → 15, because 7 and 8 were also `SbtError::AlreadyIssued` and `SbtError::SbtNotFound`, so a client reading the raw code could not tell them apart. Badge codes (1–6), SBT codes (7–13) and the shared 2/3 are unchanged. The crate docs now carry one error-code table, and `error_codes_test.rs` fails if two meanings ever share a code.
+
+- **`insurance` (issue #1146):** `borrow_rate` now returns `Result<i128, Error>` and reports overflow as `Error::ArithmeticOverflow` instead of silently returning a rate of `0` (or dividing by `1`), which would have stopped interest accruing. `accrue_internal` propagates the error; the rate formula is unchanged for all real inputs. Tests drive each overflow path through the parametrised curve.
+
+- **`receipt-shard` (issue #1152):** re-anchoring an existing batch no longer adds its leaves to the lifetime `total_leaves` again. A replacement adds only the leaves beyond those it overwrites. Totals already inflated on a deployed shard are not rewritten.
+
+- **`reputation` (issue #1154):** badge and soulbound token ids now start at 1, so 0 can mean "none". Existing ids are not renumbered; on a live deployment that has minted, the next id skips one number.
+
+- **`treasury`, `insurance` (issues #1153, #1155):** the sweep tests assert the token balance change against the event value, and the insurance module documentation describes per-interaction compounding. No behaviour change.
+
+- **CI / supply chain:** Third-party GitHub Actions are pinned to commit SHAs, the optional `budget_macros` dependency is pinned to a fixed `rev` instead of soroban-budget-assert's `main` branch, and the cost-linter and budget-report CI installs use the exact commit their release tag points to. No build output changes; `Cargo.lock` keeps the same `budget_macros` commit.
+
+- **`upto-authorization` (issue #1170):** Correct the inactivity-cancellation docs to state the implemented rule once: the dormancy window is measured from `created_ledger`, so a `0` timeout makes an authorization cancellable from the ledger after creation regardless of its `expiry` (previously `set_inactivity_timeout` claimed `0` waited for expiry, and `Error::NotInactive` described an `expiry + inactivity_timeout` deadline). No behaviour change; adds a regression test for a record whose expiry is later than the cancellation deadline.
+
 - **`receipt-anchor` (issue #1128):** The always-on receipt event schema test (`event_specs.rs`) now actually asserts the canonical `(receipt, action, anchor_id)` topic tuple and the full typed data map for both the `anchor` and `prune` events, and is wired into the test build. It previously asserted nothing and was never compiled.
 
 - **`oracle` (issue #1135):** `set_round_data` now rejects a round whose `updated_at` is ahead of the current ledger with the new `Error::FutureRound` (code 8). A future-dated round otherwise read as perpetually fresh, freezing the feed on one answer. Read-path staleness arithmetic is unchanged.
@@ -96,6 +126,8 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 - **`treasury` (issues #1207, #1208): emit actual swept principal and reject overflowing vesting schedules.**
   `sweep_revenue` now emits and returns the actual amount deployed by `strategies::rebalance` instead of the raw pre-sweep `excess`. `VestingSchedule::is_valid` now checks `start.checked_add(duration).is_some()`, so `add_schedule` rejects schedules whose end timestamp overflows `u64`.
+
+- **`governance` (issue #1163):** Clarify how time-weighted lock power contributes to quadratic voting weight. The calculation is unchanged.
 
 - **`governance` (issue #1199): keep optimistic veto marker alive on the deadline ledger.**
   `optimistic::veto` now extends the temporary `OptimisticVeto` marker TTL by `remaining_ttl.saturating_add(1)` so a veto cast on `now == challenge_deadline_ledger` does not receive a zero TTL and allow a duplicate veto. Added a boundary test at the deadline ledger.

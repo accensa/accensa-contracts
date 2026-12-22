@@ -49,8 +49,10 @@ pub fn inactivity_timeout(env: &Env) -> u32 {
         .unwrap_or(DEFAULT_INACTIVITY_LEDGERS)
 }
 
-/// Admin-only: set the inactivity window, in ledgers. With `0`, the buyer
-/// can cancel an unused authorization starting one ledger after creation.
+/// Admin-only: set the inactivity window, in ledgers. The window is
+/// measured from creation (see the module docs), so `0` makes an
+/// authorization cancellable from the ledger after it was created,
+/// regardless of its `expiry`.
 pub fn set_inactivity_timeout(env: &Env, ledgers: u32) -> Result<(), Error> {
     let admin: Address = env
         .storage()
