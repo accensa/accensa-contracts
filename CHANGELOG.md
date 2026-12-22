@@ -9,6 +9,12 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
+- **`receipt-shard` (issue #1152):** re-anchoring an existing batch no longer adds its leaves to the lifetime `total_leaves` again. A replacement adds only the leaves beyond those it overwrites. Totals already inflated on a deployed shard are not rewritten.
+
+- **`reputation` (issue #1154):** badge and soulbound token ids now start at 1, so 0 can mean "none". Existing ids are not renumbered; on a live deployment that has minted, the next id skips one number.
+
+- **`treasury`, `insurance` (issues #1153, #1155):** the sweep tests assert the token balance change against the event value, and the insurance module documentation describes per-interaction compounding. No behaviour change.
+
 - **CI / supply chain:** Third-party GitHub Actions are pinned to commit SHAs, the optional `budget_macros` dependency is pinned to a fixed `rev` instead of soroban-budget-assert's `main` branch, and the cost-linter and budget-report CI installs use the exact commit their release tag points to. No build output changes; `Cargo.lock` keeps the same `budget_macros` commit.
 
 - **`upto-authorization` (issue #1170):** Correct the inactivity-cancellation docs to state the implemented rule once: the dormancy window is measured from `created_ledger`, so a `0` timeout makes an authorization cancellable from the ledger after creation regardless of its `expiry` (previously `set_inactivity_timeout` claimed `0` waited for expiry, and `Error::NotInactive` described an `expiry + inactivity_timeout` deadline). No behaviour change; adds a regression test for a record whose expiry is later than the cancellation deadline.

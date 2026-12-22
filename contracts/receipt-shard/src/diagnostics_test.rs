@@ -83,8 +83,29 @@ fn reanchoring_same_batch_does_not_double_count_live_state() {
     let d = client.get_shard_diagnostics();
     assert_eq!(d.live_batches, 1);
     assert_eq!(d.live_leaves, 3);
-    assert_eq!(d.total_leaves, 13, "lifetime total counts every anchor");
+    assert_eq!(d.total_leaves, 10, "a smaller replacement adds nothing");
     assert!(d.consistent);
+}
+
+#[test]
+fn total_leaves_counts_a_replaced_batch_once() {
+    let (env, client) = setup();
+    let totals = || {
+        let d = client.get_shard_diagnostics();
+        (d.live_leaves, d.total_leaves)
+    };
+
+    anchor(&env, &client, 1, 10);
+    assert_eq!(totals(), (10, 10), "first anchor adds its count");
+
+    anchor(&env, &client, 1, 10);
+    assert_eq!(totals(), (10, 10), "same-size replacement adds nothing");
+
+    anchor(&env, &client, 1, 15);
+    assert_eq!(totals(), (15, 15), "larger replacement adds the difference");
+
+    anchor(&env, &client, 1, 4);
+    assert_eq!(totals(), (4, 15), "the lifetime total never decreases");
 }
 
 #[test]
