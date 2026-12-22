@@ -14,7 +14,7 @@
 //! # Model
 //!
 //! - **Dormancy = unclaimed for the full window.** An authorization is
-//!   *inactive* when at least [`inactivity_timeout`] ledgers have elapsed since
+//!   *inactive* when more than [`inactivity_timeout`] ledgers have elapsed since
 //!   it was *created* with no `settle` (the default is
 //!   [`DEFAULT_INACTIVITY_LEDGERS`], ~30 days at five seconds a ledger). The
 //!   clock runs from creation, not from the authorization's `expiry`, so a
@@ -48,8 +48,10 @@ pub fn inactivity_timeout(env: &Env) -> u32 {
         .unwrap_or(DEFAULT_INACTIVITY_LEDGERS)
 }
 
-/// Admin-only: set the inactivity window, in ledgers. `0` cancels an
-/// authorization as soon as its own expiry passes.
+/// Admin-only: set the inactivity window, in ledgers. The window is
+/// measured from creation (see the module docs), so `0` makes an
+/// authorization cancellable from the ledger after it was created,
+/// regardless of its `expiry`.
 pub fn set_inactivity_timeout(env: &Env, ledgers: u32) -> Result<(), Error> {
     let admin: Address = env
         .storage()

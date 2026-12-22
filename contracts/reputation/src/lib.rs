@@ -222,14 +222,16 @@ impl Reputation {
             Some(b) => b,
             None => {
                 // Mint: one badge per arbitrator, token ids monotonic.
+                // Ids start at 1; 0 stays free to mean "no token".
                 let token_id: u64 = env
                     .storage()
                     .instance()
                     .get(&BadgeDataKey::BadgeCount)
-                    .unwrap_or(0);
+                    .unwrap_or(0)
+                    + 1;
                 env.storage()
                     .instance()
-                    .set(&BadgeDataKey::BadgeCount, &(token_id + 1));
+                    .set(&BadgeDataKey::BadgeCount, &token_id);
 
                 let tier = BadgeTier::for_accurate(1).unwrap_or(BadgeTier::Bronze);
                 let badge = Badge {
@@ -293,6 +295,8 @@ impl Reputation {
     }
 
     /// Returns the badge held by `arbitrator`, if any. Read-only.
+    ///
+    /// Token ids start at 1, so a client may store 0 to mean "no badge".
     pub fn get_badge(env: Env, arbitrator: Address) -> Option<Badge> {
         badges::get_badge_impl(&env, &arbitrator)
     }
@@ -532,14 +536,16 @@ impl Reputation {
             return Err(SbtError::AlreadyIssued);
         }
 
+        // Ids start at 1; 0 stays free to mean "no token".
         let token_id: u64 = env
             .storage()
             .instance()
             .get(&SbtDataKey::SbtCount)
-            .unwrap_or(0);
+            .unwrap_or(0)
+            + 1;
         env.storage()
             .instance()
-            .set(&SbtDataKey::SbtCount, &(token_id + 1));
+            .set(&SbtDataKey::SbtCount, &token_id);
 
         let credential = SoulboundToken {
             token_id,
@@ -642,6 +648,8 @@ impl Reputation {
 
     /// Returns the soulbound credential held by `merchant`, if any.
     /// Read-only.
+    ///
+    /// Token ids start at 1, so a client may store 0 to mean "no credential".
     pub fn get_sbt(env: Env, merchant: Address) -> Option<SoulboundToken> {
         sbt::get_sbt_impl(&env, &merchant)
     }
