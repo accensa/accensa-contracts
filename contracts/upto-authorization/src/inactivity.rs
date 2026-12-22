@@ -29,6 +29,12 @@
 //!   can never be settled) and removes the storage entry, reclaiming its rent.
 //! - **The timeout is governance-set.** Only the admin may change it; it
 //!   defaults to ~30 days.
+//!
+//! # Specification
+//!
+//! See [`docs/UPTO_INACTIVITY.md`](../../../docs/UPTO_INACTIVITY.md) for the
+//! ledger timing formulas, strict deadline rule, cancellation procedure and
+//! retry scheduling guidance.
 
 use soroban_sdk::{contractevent, token, Address, BytesN, Env};
 
@@ -37,6 +43,10 @@ use crate::{DataKey, Error};
 
 /// Default inactivity window: ~30 days of ledgers at five seconds per ledger
 /// (`60 * 60 * 24 * 30 / 5`). Matches the contract's TTL horizon.
+///
+/// See `docs/UPTO_INACTIVITY.md` for the full specification: the strict
+/// deadline check (`current_ledger > created_ledger + timeout`), buyer
+/// authorization for cancellation, and merchant retry timing calculations.
 pub const DEFAULT_INACTIVITY_LEDGERS: u32 = 518_400;
 
 /// The inactivity window, in ledgers. Defaults to

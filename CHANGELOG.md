@@ -9,6 +9,14 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
+- **Docs (issue #1047):** add `docs/UPTO_INACTIVITY.md` specifying the 518,400-ledger default inactivity window, the strict `current_ledger > created_ledger + timeout` cutoff, buyer authorization for cancellation, and merchant retry/settlement scheduling calculations; reference it from `inactivity.rs` doc comments. No behaviour change.
+
+- **CI (issue #1045):** pin every `actions/checkout` use to the same full commit SHA (`v7.0.1`) and document the action-pinning and supply-chain verification policy in `docs/CI_HARDENING.md`. `actions/cache` and `github/codeql-action/upload-sarif` uses are also pinned to commit SHAs.
+
+- **CI (issue #1046):** add `scripts/check_budget_manifest.py` and run it in CI to fail when a `budget.toml` function ceiling has no measurement test or a new measurement test lacks a ceiling entry.
+
+- **Deployments (issue #1044):** document the authoritative environment record schema in `deployments/README.md` and align `deployments/testnet.env` with the canonical key set (including contract versions and WASM hashes).
+
 - **`governance` (issue #1166):** `enable_timelock` now returns `Error::AlreadyExecuted` when the timelock is already on, without writing state or publishing a second `TimelockEnabled` event. The first call still publishes the event once.
 
 - **`cross-chain` (issue #1165):** `get_next_sequence` now returns `Error::NotInitialized` on an uninitialized bridge instead of reporting `1`, matching `get_token` and `get_admin`. `withdraw_to_evm` also fails with `Error::NotInitialized` before burning tokens when the sequence is unset; a live bridge keeps issuing the same sequence values.

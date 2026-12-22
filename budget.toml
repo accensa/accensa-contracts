@@ -71,6 +71,10 @@ source = "alice"
 # need a Tier B simulation, and no signed result is committed for these entry
 # points.
 
+# Manifest parity: scripts/check_budget_manifest.py verifies that every
+# [functions.*] block below has a matching #[budget_*_lt] measurement test in
+# the test suite, and that no new measurement test is missing a ceiling entry.
+# Run it locally with: python3 scripts/check_budget_manifest.py
 [functions.anchor_batch_1]
 args = ["--count", "1"]
 cpu_limit = 3286000
