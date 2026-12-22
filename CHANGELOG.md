@@ -9,6 +9,14 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
+- **`treasury` (issue #1148):** `sweep::calculate_excess` now subtracts the vesting liability (the unclaimed part of every schedule, including schedules that have not started) from the balance before applying the threshold, and `sweep_revenue` reverts with `InsufficientFloat` if the rebalance would leave less liquid than that liability.
+
+- **`privacy` (issue #1150):** New `rotate_stealth_keys` lets a registered owner replace their stealth key pair with their own auth; it emits `StealthKeysRotated` (old and new keys) and adds `StealthError::KeysNotRegistered`. Deposits made under the old keys stay claimable by the old secrets; initial registration remains one-shot.
+
+- **`refund-vault-factory` (issue #1149):** **Breaking for predicted addresses.** `participant_salt` now hashes a length-prefixed encoding (`u32_be(len) ‖ buyer_xdr ‖ u32_be(len) ‖ merchant_xdr`), so every `(buyer, merchant)` pair maps to a different salt and predicted vault address than before. Re-derive addresses before pre-funding. The counter-based salt path is unchanged.
+
+- **`refund-vault-factory` (issue #1151):** The Tier A budget gates in `budget_test.rs` now run (the factory is registered with its constructor arguments and the seed writes run in the factory's context) and carry measured ceilings (`ceil(measured * 1.15)`) instead of the 100M placeholder.
+
 - **`privacy` (issue #1144):** The module docs no longer claim Soroban has no curve ops as the reason the commitment is `sha256(value || blinding)`. Soroban exposes BN254 operations (`stealth` uses them); the hash stays because a Pedersen commitment needs a second generator with unknown discrete log and a real trusted-setup Groth16 circuit, neither of which exists yet. Docs only; no behaviour change.
 
 - **`reputation` (issue #1145):** **Breaking (error codes):** `CreditError::InvalidConfig` moves 7 → 14 and `CreditError::EscrowAlreadyRecorded` moves 8 → 15, because 7 and 8 were also `SbtError::AlreadyIssued` and `SbtError::SbtNotFound`, so a client reading the raw code could not tell them apart. Badge codes (1–6), SBT codes (7–13) and the shared 2/3 are unchanged. The crate docs now carry one error-code table, and `error_codes_test.rs` fails if two meanings ever share a code.
