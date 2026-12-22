@@ -68,9 +68,9 @@ fn test_utilization_bounds() {
 
 #[test]
 fn test_borrow_rate_increases_with_utilization() {
-    let r0 = borrow_rate(0);
-    let r_mid = borrow_rate(5_000);
-    let r_full = borrow_rate(10_000);
+    let r0 = borrow_rate(0).unwrap();
+    let r_mid = borrow_rate(5_000).unwrap();
+    let r_full = borrow_rate(10_000).unwrap();
     assert!(r0 > 0);
     assert!(r_mid > r0);
     assert!(r_full > r_mid);
@@ -78,13 +78,13 @@ fn test_borrow_rate_increases_with_utilization() {
     let expected_base = BASE_RATE_BPS * PRECISION / (10_000 * SECONDS_PER_YEAR);
     assert_eq!(r0, expected_base);
     // Clamped: rates never decrease past the model endpoints.
-    assert_eq!(borrow_rate(20_000), r_full);
-    assert_eq!(borrow_rate(-5), r0);
+    assert_eq!(borrow_rate(20_000).unwrap(), r_full);
+    assert_eq!(borrow_rate(-5).unwrap(), r0);
 }
 
 #[test]
 fn test_supply_rate_scales_with_utilization() {
-    let br = borrow_rate(10_000);
+    let br = borrow_rate(10_000).unwrap();
     assert_eq!(supply_rate(br, 0), 0);
     let s = supply_rate(br, 10_000);
     assert!(s > 0);
@@ -94,7 +94,7 @@ fn test_supply_rate_scales_with_utilization() {
 #[test]
 fn test_accrue_interest_math() {
     let idx = PRECISION;
-    let rate = borrow_rate(0);
+    let rate = borrow_rate(0).unwrap();
     // One second of base-rate accrual.
     let after_1s = accrue_interest(idx, rate, 1).unwrap();
     assert!(after_1s > idx);

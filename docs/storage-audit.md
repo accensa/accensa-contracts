@@ -2,6 +2,11 @@
 
 This document details the storage architecture, data classifications, and rent cost implications for the Accensa contracts (`ReceiptAnchor` and `RefundVault`).
 
+> **Newer contracts:** the storage layouts, TTL policies and archival risk
+> profiles for `Governance`, `UptoAuthorization` and `CrossChain` -- which
+> postdate this audit -- are documented in
+> [STORAGE_AUDIT_COVERAGE.md](./STORAGE_AUDIT_COVERAGE.md).
+
 ## Storage Enumeration and Justifications
 
 Soroban provides three storage classes:

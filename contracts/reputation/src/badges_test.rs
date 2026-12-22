@@ -91,7 +91,7 @@ fn first_accurate_resolution_mints_bronze() {
     assert_eq!(count, 1);
 
     let badge = s.client.get_badge(&s.arbitrator).unwrap();
-    assert_eq!(badge.token_id, 0);
+    assert_eq!(badge.token_id, 1);
     assert_eq!(badge.owner, s.arbitrator);
     assert_eq!(badge.tier, BadgeTier::Bronze);
     assert_eq!(badge.accurate_resolutions, 1);
@@ -105,8 +105,8 @@ fn second_arbitrator_gets_their_own_badge() {
     s.client.record_resolution(&s.arbitrator, &1, &true);
     s.client.record_resolution(&other, &2, &true);
 
-    assert_eq!(s.client.get_badge(&s.arbitrator).unwrap().token_id, 0);
-    assert_eq!(s.client.get_badge(&other).unwrap().token_id, 1);
+    assert_eq!(s.client.get_badge(&s.arbitrator).unwrap().token_id, 1);
+    assert_eq!(s.client.get_badge(&other).unwrap().token_id, 2);
     assert_eq!(s.client.total_badges(), 2);
 }
 
@@ -153,7 +153,7 @@ fn badge_progresses_bronze_to_gold_from_simulated_history() {
     );
     // Token id and owner are stable across all upgrades.
     let badge = s.client.get_badge(&s.arbitrator).unwrap();
-    assert_eq!(badge.token_id, 0);
+    assert_eq!(badge.token_id, 1);
     assert_eq!(badge.owner, s.arbitrator);
 }
 
@@ -172,7 +172,7 @@ fn tier_upgrade_emits_upgraded_event() {
         &s.client.address,
         std::vec![
             BadgeUpgradedEvent {
-                token_id: 0,
+                token_id: 1,
                 owner: s.arbitrator.clone(),
                 from_tier: BadgeTier::Bronze,
                 to_tier: BadgeTier::Silver,
@@ -200,7 +200,7 @@ fn mint_emits_minted_and_recorded_events() {
         &s.client.address,
         std::vec![
             BadgeMintedEvent {
-                token_id: 0,
+                token_id: 1,
                 owner: s.arbitrator.clone(),
                 tier: BadgeTier::Bronze,
             }
@@ -319,8 +319,8 @@ fn badges_cannot_move_between_addresses() {
     // transfer/approve entry point, so the only way `attacker` ends up
     // holding *a* badge is a fresh, separate mint — never the arbitrator's.
     s.client.record_resolution(&attacker, &2, &true);
-    assert_eq!(s.client.get_badge(&s.arbitrator).unwrap().token_id, 0);
-    assert_eq!(s.client.get_badge(&attacker).unwrap().token_id, 1);
+    assert_eq!(s.client.get_badge(&s.arbitrator).unwrap().token_id, 1);
+    assert_eq!(s.client.get_badge(&attacker).unwrap().token_id, 2);
     assert!(badge_present(&s.env, &s.client.address, &s.arbitrator));
     assert!(badge_present(&s.env, &s.client.address, &attacker));
 }
