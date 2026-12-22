@@ -1394,6 +1394,16 @@ impl RefundVault {
         vdf_proof: Option<BytesN<256>>,
         nonce: u64,
     ) -> Result<(), Error> {
+        // Argument validation runs before any payment gate (reentrancy lock,
+        // pause check, authorization) so an invalid request is rejected without
+        // touching contract state or consuming a nonce.
+        if amount <= 0 {
+            return Err(Error::InvalidAmount);
+        }
+        if recipient == env.current_contract_address() {
+            return Err(Error::SelfTransfer);
+        }
+
         accensa_common::reentrancy::ReentrancyGuard::acquire(&env)?;
 
         ensure_not_paused(&env)?;
@@ -1436,6 +1446,17 @@ impl RefundVault {
     pub fn claim_batch(env: Env, claims: Vec<RefundClaim>, nonce: u64) -> Result<(), Error> {
         if claims.len() > MAX_BATCH_SIZE {
             return Err(Error::BatchTooLarge);
+        }
+
+        // Argument validation runs before any payment gate so an invalid request
+        // is rejected without touching contract state or consuming a nonce.
+        for claim in claims.iter() {
+            if claim.amount <= 0 {
+                return Err(Error::InvalidAmount);
+            }
+            if claim.recipient == env.current_contract_address() {
+                return Err(Error::SelfTransfer);
+            }
         }
 
         accensa_common::reentrancy::ReentrancyGuard::acquire(&env)?;
