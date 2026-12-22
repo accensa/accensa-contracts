@@ -78,6 +78,8 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 - **`common` (issue #1061):** Add `modules::stream()` and `modules::policy()` short symbols to the standard event schema.
 
+- **`upto-authorization` (issue #1047):** Document the inactivity deadline, buyer authorization and settlement retry timing in [the inactivity guide](docs/UPTO_INACTIVITY.md).
+
 - **`upto-authorization` (issue #1062):** `max_settleable` now delegates tolerance calculation to `accensa_common::math::apply_fee_bps` while keeping overflow-safe rounding.
 
 - **`refund-vault-factory` (issue #1063):** Replace the monolithic vault vector with `VaultCount` and `DataKey::Vault(index)` storage, add `get_vaults_paginated`, and update `get_tvl` to read indexed entries.

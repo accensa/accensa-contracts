@@ -37,6 +37,7 @@ use crate::{DataKey, Error};
 
 /// Default inactivity window: ~30 days of ledgers at five seconds per ledger
 /// (`60 * 60 * 24 * 30 / 5`). Matches the contract's TTL horizon.
+/// See `docs/UPTO_INACTIVITY.md` for the deadline and settlement retry examples.
 pub const DEFAULT_INACTIVITY_LEDGERS: u32 = 518_400;
 
 /// The inactivity window, in ledgers. Defaults to
