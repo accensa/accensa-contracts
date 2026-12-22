@@ -9,6 +9,14 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
+- **`state-channel` (issue #1189):** `mutual_close` is refused with `Error::InsufficientChannelBalance` while an HTLC hop or hashlock payment is pending, so reserved escrow cannot be split before it is resolved.
+
+- **`state-channel` (issue #1184):** `set_watchtower_bounty` now requires that a counter-proof can still be filed: a `Closed` or `Disputed` channel whose dispute window has passed returns `Error::ChallengeExpired`.
+
+- **WASM budget (issue #1185):** `refund_vault` budget lowered from 145,000 bytes, above the 130,971-byte deploy limit, to 100,000. CI measured the optimized wasm at 95,246 bytes on `main`.
+
+- **`upto-authorization` (issue #1183):** the `Error::NotInactive` documentation names `created_ledger + inactivity_timeout`, the rule `cancel_inactive_escrow` applies.
+
 - **`receipt-shard` (issue #1143):** `ShardDiagnostics::storage_entries` now counts the entries the shard pays rent for, one per live batch plus the contract instance entry. It previously repeated `live_batches`, so every reading is now one higher. The struct's shape is unchanged.
 
 - **`refund-vault-factory` (issue #1142):** Removed the unused `fee::extract_fee` helper (the vault computes fees in its own crate) and added boundary tests for `validate_fee_cap`.
