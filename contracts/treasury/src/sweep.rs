@@ -12,9 +12,9 @@
 //!   allocation system ([`strategies::rebalance`]), updating the last sweep
 //!   timestamp and emitting [`RevenueSweptEvent`].
 
-use soroban_sdk::{contractevent, contracttype, token, Address, Env};
+use soroban_sdk::{contractevent, contracttype, token, Address, Env, Vec};
 
-use crate::{require_admin, require_initialized, strategies, DataKey, Error};
+use crate::{bump_ttl, require_admin, require_initialized, strategies, DataKey, Error};
 
 /// Default sweep interval: 7 days in seconds (7 * 24 * 3600 = 604,800).
 pub const DEFAULT_SWEEP_INTERVAL_SECS: u64 = 7 * 24 * 60 * 60;
@@ -157,13 +157,14 @@ pub fn sweep_revenue(env: &Env) -> Result<i128, Error> {
         return Err(Error::NothingToDeploy);
     }
 
-    // Deploy excess into whitelisted yield protocols via the existing strategy engine
-    let swept_amount = strategies::with_lock(env, || strategies::rebalance(env))?;
+    // Deploy only the excess into whitelisted yield strategies by weight.
+    // This does NOT recall or rotate the whole portfolio — full rotation stays
+    // restricted to the admin-only `rebalance_portfolio` path.
+    let swept_amount = strategies::with_lock(env, || deploy_excess(env, excess))?;
 
-    // `rebalance` splits the whole balance by the reserve policy and does not
-    // know about vesting. If it left less liquid than the vesting liability,
-    // this sweep took funds a beneficiary can claim: revert it. (A claim could
-    // still recall from the portfolio, but a sweep must not rely on that.)
+    // `deploy_excess` splits the excess by the current allocation weights and
+    // does not know about vesting. If it left less liquid than the vesting
+    // liability, this sweep deployed funds a beneficiary can claim: revert it.
     let liquid = token_balance(env)?;
     if liquid < vesting_liability(env) {
         return Err(Error::InsufficientFloat);
@@ -182,12 +183,73 @@ pub fn sweep_revenue(env: &Env) -> Result<i128, Error> {
     Ok(swept_amount)
 }
 
+/// Deploy `amount` of excess revenue across the current whitelisted strategy
+/// allocations by weight, without recalling or rotating any existing position.
+/// Returns the total principal actually deployed.
+fn deploy_excess(env: &Env, amount: i128) -> Result<i128, Error> {
+    let allocs = strategies::allocations(env);
+    if allocs.is_empty() {
+        return Ok(0);
+    }
+    let mut weights: Vec<(Address, u32)> = Vec::new(env);
+    for alloc in allocs.iter() {
+        weights.push_back((alloc.strategy.clone(), alloc.weight_bps));
+    }
+    let shares = strategies::split_by_weights(env, amount, &weights)?;
+    let mut total: i128 = 0;
+    for pair in shares.iter() {
+        let strategy = &pair.0;
+        let share = pair.1;
+        if share > 0 {
+            deploy_to_strategy(env, strategy, share)?;
+            total = total.checked_add(share).ok_or(Error::MathOverflow)?;
+        }
+    }
+    Ok(total)
+}
+
+/// Transfer `amount` to `strategy`, book it as newly deployed principal, and
+/// cue the strategy to start accruing. Mirrors [`strategies::deploy`] but is
+/// reachable from the sweep entry point without rotating the portfolio.
+fn deploy_to_strategy(env: &Env, strategy: &Address, amount: i128) -> Result<(), Error> {
+    if !strategies::is_whitelisted(env, strategy) {
+        return Err(Error::StrategyNotWhitelisted);
+    }
+    let mut alloc = strategies::allocation(env, strategy).ok_or(Error::StrategyNotAllocated)?;
+    if amount <= 0 {
+        return Err(Error::NothingToDeploy);
+    }
+    alloc.deployed = alloc
+        .deployed
+        .checked_add(amount)
+        .ok_or(Error::MathOverflow)?;
+    let key = DataKey::Allocation(strategy.clone());
+    env.storage().persistent().set(&key, &alloc);
+    bump_ttl(env, &key);
+
+    let token_addr: Address = env
+        .storage()
+        .instance()
+        .get(&DataKey::Token)
+        .ok_or(Error::NotInitialized)?;
+    let token = token::Client::new(env, &token_addr);
+    let treasury = env.current_contract_address();
+    let before = token.balance(&treasury);
+    token.transfer(&treasury, strategy, &amount);
+    if before - token.balance(&treasury) != amount {
+        return Err(Error::StrategyUnderpaid);
+    }
+    strategies::StrategyClient::new(env, strategy).deposit(&amount);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use soroban_sdk::{
-        testutils::{Address as _, Ledger},
+        testutils::{Address as _, Events as _, Ledger},
         token::StellarAssetClient,
+        Event as _,
     };
 
     struct TestHarness {
@@ -318,9 +380,11 @@ mod tests {
             let deployed_after = strategies::deployed_total(&h.env);
             let delta = deployed_after - deployed_before;
 
-            assert_eq!(swept, 48_000);
+            // 60_000 held, 20_000 threshold, no vesting: the sweep deploys only
+            // the 40_000 excess (not the 48_000 a full rebalance would deploy).
+            assert_eq!(swept, 40_000);
             assert_eq!(swept, delta);
-            assert_eq!(moved, 48_000, "the tokens must leave the treasury");
+            assert_eq!(moved, 40_000, "the excess tokens must leave the treasury");
             assert_eq!(token.balance(&strategy), moved);
 
             let events = h.env.events().all().filter_by_contract(&h.contract_id);
@@ -330,7 +394,7 @@ mod tests {
                 new_last_sweep: sweep_time,
             }
             .to_xdr(&h.env, &h.contract_id);
-            assert!(events.events().iter().any(|e| *e == expected));
+            assert!(events.events().contains(&expected));
         });
     }
 
@@ -393,7 +457,9 @@ mod tests {
         let swept = h
             .env
             .as_contract(&h.contract_id, || sweep_revenue(&h.env).unwrap());
-        assert_eq!(swept, 24_000);
+        // 60_000 held, 30_000 owed, 5_000 threshold: only the 25_000 excess is
+        // swept (a full rebalance would have deployed 24_000 by reserve).
+        assert_eq!(swept, 25_000);
 
         // The schedule is fully vested by now; the claim must still pay out.
         let client = crate::TreasuryClient::new(&h.env, &h.contract_id);
@@ -403,14 +469,17 @@ mod tests {
     }
 
     #[test]
-    fn test_sweep_that_would_strand_vested_funds_reverts() {
-        // Reserve 0%: rebalance would deploy everything, leaving nothing
-        // liquid for the 30_000 owed. The sweep must refuse rather than take
-        // it. (`sweep_revenue` is an internal function here, so the host does
-        // not roll storage back for us; the error is the contract's answer.)
+    fn test_sweep_deploys_only_excess_and_preserves_vesting_liquidity() {
+        // 60_000 held, 30_000 owed, 5_000 threshold: 25_000 is the excess.
+        // Sweeping it must leave 35_000 liquid, comfortably above the 30_000
+        // owed — unlike a full rebalance which would deploy everything and
+        // strand the vesting liability.
         let (h, _) = setup_with_vesting(60_000, 30_000, 0);
         let result = h.env.as_contract(&h.contract_id, || sweep_revenue(&h.env));
-        assert_eq!(result, Err(Error::InsufficientFloat));
+        assert_eq!(result, Ok(25_000));
+        let token = soroban_sdk::token::Client::new(&h.env, &h.token);
+        assert_eq!(token.balance(&h.contract_id), 35_000);
+        assert!(token.balance(&h.contract_id) >= vesting_liability(&h.env));
     }
 
     #[test]
@@ -425,5 +494,91 @@ mod tests {
             set_sweep_config(&h.env, 5_000, DEFAULT_SWEEP_INTERVAL_SECS).unwrap();
             assert_eq!(calculate_excess(&h.env).unwrap(), 25_000);
         });
+    }
+
+    #[test]
+    fn test_permissionless_sweep_does_not_rotate_portfolio() {
+        let h = setup();
+        let strategy = h.env.register(MockSweepStrategy, ());
+        StellarAssetClient::new(&h.env, &h.token).mint(&h.contract_id, &60_000);
+
+        let client = crate::TreasuryClient::new(&h.env, &h.contract_id);
+        client.whitelist_strategy(&strategy);
+        let mut weights = soroban_sdk::Vec::new(&h.env);
+        weights.push_back(crate::AllocationConfig {
+            strategy: strategy.clone(),
+            weight_bps: 10_000u32,
+        });
+        client.set_allocations(&weights);
+
+        h.env.as_contract(&h.contract_id, || {
+            set_sweep_config(&h.env, 20_000, DEFAULT_SWEEP_INTERVAL_SECS).unwrap();
+            let sweep_time = h.env.ledger().timestamp() + DEFAULT_SWEEP_INTERVAL_SECS;
+            h.env.ledger().set_timestamp(sweep_time);
+
+            let swept = sweep_revenue(&h.env).unwrap();
+            assert_eq!(swept, 40_000);
+
+            // The sweep publishes exactly one event (RevenueSweptEvent): it must
+            // NOT publish PortfolioRebalancedEvent, the full-rotation marker
+            // emitted only by the admin rebalance path.
+            let events = h.env.events().all().filter_by_contract(&h.contract_id);
+            assert_eq!(
+                events.events().len(),
+                1,
+                "permissionless sweep must publish a single RevenueSweptEvent"
+            );
+            let expected = RevenueSweptEvent {
+                timestamp: sweep_time,
+                swept_amount: swept,
+                new_last_sweep: sweep_time,
+            }
+            .to_xdr(&h.env, &h.contract_id);
+            assert!(events.events().contains(&expected));
+        });
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_rebalance_portfolio_requires_admin() {
+        let h = setup();
+        let strategy = h.env.register(MockSweepStrategy, ());
+        StellarAssetClient::new(&h.env, &h.token).mint(&h.contract_id, &60_000);
+        let client = crate::TreasuryClient::new(&h.env, &h.contract_id);
+        client.whitelist_strategy(&strategy);
+        let mut weights = soroban_sdk::Vec::new(&h.env);
+        weights.push_back(crate::AllocationConfig {
+            strategy,
+            weight_bps: 10_000u32,
+        });
+        client.set_allocations(&weights);
+        client.set_reserve_bps(&0u32);
+
+        // Non-admin is rejected by the host auth check.
+        h.env.set_auths(&[]);
+        client.rebalance_portfolio();
+    }
+
+    #[test]
+    fn test_admin_rebalance_still_rotates() {
+        let h = setup();
+        let strategy = h.env.register(MockSweepStrategy, ());
+        StellarAssetClient::new(&h.env, &h.token).mint(&h.contract_id, &60_000);
+
+        let client = crate::TreasuryClient::new(&h.env, &h.contract_id);
+        client.whitelist_strategy(&strategy);
+        let mut weights = soroban_sdk::Vec::new(&h.env);
+        weights.push_back(crate::AllocationConfig {
+            strategy: strategy.clone(),
+            weight_bps: 10_000u32,
+        });
+        client.set_allocations(&weights);
+        client.set_reserve_bps(&0u32);
+
+        // Admin rebalance rotates the portfolio (deploys everything with 0% reserve).
+        let deployed_before = strategies::deployed_total(&h.env);
+        let rotated = client.rebalance_portfolio();
+        assert_eq!(rotated, 60_000);
+        assert!(strategies::deployed_total(&h.env) > deployed_before);
     }
 }

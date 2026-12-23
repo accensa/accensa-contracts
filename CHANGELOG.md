@@ -9,6 +9,12 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
+- **`reputation` (issue #1216):** extend the re-issue-blocking revocation tombstone TTL from the shared ~30-day live-credential window (518,400 ledgers) to 5,184,000 ledgers so a revoked owner cannot be re-issued once their credential expires; the live credential's read window is unchanged and is not made permanent. Adds a regression test advancing the ledger past the credential window and asserting re-issue still fails.
+
+- **`treasury` (issue #1218):** scope the permissionless `sweep_revenue` path to deploy only the calculated excess revenue across current whitelisted strategy allocations by weight, instead of forcing a full `strategies::rebalance` recall/rotation of the whole portfolio. The interval check is intact, and full portfolio rotation remains restricted to the admin-only `rebalance_portfolio` path. Adds tests proving a permissionless call cannot trigger a full rotation, the admin path still rotates, and the sweep moves the reported excess.
+
+- **`refund-vault-factory` (issue #1217):** per-vault index-keyed storage plus a vault count replace the unbounded tracked-vaults `Vec` so deployment cost no longer scales with vault count; `is_tracked_vault`, the deploy event, and `get_vaults` behaviour are preserved. Already present in the base branch.
+
 - **Docs (issue #1047):** add `docs/UPTO_INACTIVITY.md` specifying the 518,400-ledger default inactivity window, the strict `current_ledger > created_ledger + timeout` cutoff, buyer authorization for cancellation, and merchant retry/settlement scheduling calculations; reference it from `inactivity.rs` doc comments. No behaviour change.
 
 - **CI (issue #1045):** pin every `actions/checkout` use to the same full commit SHA (`v7.0.1`) and document the action-pinning and supply-chain verification policy in `docs/CI_HARDENING.md`. `actions/cache` and `github/codeql-action/upload-sarif` uses are also pinned to commit SHAs.

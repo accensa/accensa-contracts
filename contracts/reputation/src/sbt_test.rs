@@ -9,7 +9,7 @@ extern crate std;
 use super::*;
 use soroban_sdk::{
     events::Event as _,
-    testutils::{Address as _, EnvTestConfig, Events as _, MockAuth, MockAuthInvoke},
+    testutils::{Address as _, EnvTestConfig, Events as _, Ledger, MockAuth, MockAuthInvoke},
     IntoVal, String as SdkString,
 };
 
@@ -248,6 +248,27 @@ fn revoked_credential_cannot_be_reissued() {
         Err(Ok(SbtError::Revoked))
     );
     assert_eq!(s.client.get_sbt(&s.merchant), None);
+}
+
+#[test]
+fn revoked_owner_still_blocked_after_live_credential_window_expires() {
+    let s = setup();
+    s.client.issue(&s.merchant, &1);
+    s.client.revoke(&s.merchant);
+
+    // Advance the ledger past the ~30-day (~518,400 ledger) live-credential
+    // window. The tombstone must still block re-issue, so it must outlive the
+    // credential window by a wide margin.
+    s.env
+        .ledger()
+        .with_mut(|li| li.sequence_number = s.env.ledger().sequence() + 600_000);
+
+    assert_eq!(
+        s.client.try_issue(&s.merchant, &1),
+        Err(Ok(SbtError::Revoked))
+    );
+    assert_eq!(s.client.get_sbt(&s.merchant), None);
+    assert!(revoked_present(&s.env, &s.client.address, &s.merchant));
 }
 
 #[test]
