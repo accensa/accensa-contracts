@@ -22,16 +22,19 @@ is missing.
 Soroban contracts are **not upgradeable** by default.  Once deployed, a contract
 ID is bound to its uploaded WASM.  A new deployment mints a new contract ID.
 
-- [ ] Confirm whether the contracts will be deployed as immutable or whether a
-      upgradeability mechanism (e.g., a router proxy, a WASM replacement via the
-      Stellar `upgrade` facility, or a key rotation) is in scope.
-- [ ] If upgradeability is desired, document the mechanism and ensure it is
-      implemented and tested before deployment.
-- [ ] If the contracts are immutable, acknowledge that any future bug fix or
-      feature addition requires a new deployment and coordinated migration.
+- [x] Confirm whether the contracts will be deployed as immutable or whether an
+      upgradeability mechanism is in scope: `ReceiptAnchor` is immutable, while
+      `RefundVault` provides an admin-gated upgrade mechanism via `migrate_state`
+      and `upgrade_wasm` (see [`ADR-003`](ADR-003-upgradeability.md)).
+- [x] If upgradeability is desired, document the mechanism and ensure it is
+      implemented and tested before deployment: `RefundVault`'s two-phase upgrade
+      procedure and verification steps are implemented and documented in
+      [`REFUND_VAULT_MIGRATION.md`](REFUND_VAULT_MIGRATION.md).
+- [x] For immutable contracts (`ReceiptAnchor`), acknowledge that any future bug fix
+      or feature addition requires a new deployment and coordinated migration.
 
-**Status:** Open — tracked in
-[#55](https://github.com/accensa/accensa-contracts/issues/55).
+**Status:** Resolved — documented in
+[`ADR-003`](ADR-003-upgradeability.md) and [`REFUND_VAULT_MIGRATION.md`](REFUND_VAULT_MIGRATION.md).
 
 ### 2. Audit Position (Issue #60)
 
@@ -70,11 +73,25 @@ address is network-specific and **must be verified** against the authoritative
 source.
 
 - [ ] Look up the current USDC SAC address on Stellar Mainnet from the
-      [Stellar USDC issuer account](https://stellar.expert/explorer/public/asset/USDC-GA5ZSEJYB37JDE5B6L17IAZEMAZ2Z2KSS6Y72Y2E5M4NOBYPCU6U5AIN)
+      [Stellar USDC issuer account](https://stellar.expert/explorer/public/asset/USDC-GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN)
       or the [Circle / Stellar documentation](https://www.stellar.org/developers/guides/issuing-assets.html).
 - [ ] Record the verified address here:
 
-      **Mainnet USDC SAC address:** `______________________________`
+      **Mainnet USDC SAC address:** `CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75`
+
+      Verified 2026-11-23 against two independent sources, which agree on
+      the same ID:
+      - Chain data: Horizon's pubnet asset record for `USDC` issued by
+        `GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN`
+        publishes this `contract_id`:
+        <https://horizon.stellar.org/assets?asset_code=USDC&asset_issuer=GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN>
+      - Issuer-published: Circle's stellar.toml (the `toml` link on that
+        Horizon record) pins the same `USDC` asset pair, from which this
+        SAC ID derives deterministically:
+        <https://circle.com/.well-known/stellar.toml>
+      - Corroborated by Stellar's CCTP docs, whose USDC SAC table lists
+        the same Mainnet address:
+        <https://developers.stellar.org/docs/tokens/cross-chain-transfers>
 
 - [ ] Pass this address as the `TOKEN` environment variable during deployment:
 
@@ -189,9 +206,11 @@ The script will:
 1. Verify a clean git working tree and the `main` branch.
 2. Build the WASM artifacts.
 3. Display the WASM hashes and require explicit `YES` confirmation.
-4. Deploy and initialize both contracts.
+4. Upload the `ReceiptShard` WASM, then deploy and initialize `ReceiptAnchor`,
+   `RefundPolicyTime` (when there is a refund window) and `RefundVault`.
 5. Write `deployments/pubnet.env` with contract IDs and provenance.
-6. Verify the deployed contract metadata by reading it back.
+6. Verify that the deployed `ReceiptAnchor` and `RefundVault` code matches the
+   built WASM hashes.
 
 ### 3. Record the deployment
 

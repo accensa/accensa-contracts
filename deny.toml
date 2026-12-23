@@ -1,18 +1,77 @@
+# Supply-chain policy for `cargo deny check`, enforced by the "cargo deny"
+# step at the tail of the single `ci` job in .github/workflows/ci.yml.
+#
+# Written for cargo-deny 0.20.2 (the version that step pins). 0.20.2 rejects
+# the `version = 1` section headers and the `severity = "warn"` / `unwrap = true`
+# keys the previous file carried; the policy below is the same intent in the
+# current schema.
+#
+# Every waiver below carries a reason and a review date. Re-review each entry
+# at the date it names, or earlier if the crate it names changes version.
+
 [advisories]
-version = 1
-severity = "warn"
+# The advisory DB lives under `target/` so the existing "Cache cargo" step
+# (which caches `target`) also caches the database between runs.
+db-path = "target/advisory-dbs"
+ignore = [
+    { id = "RUSTSEC-2024-0436", reason = "paste is an unmaintained build-time proc-macro reached through ark-ff -> ark-bls12-381 in soroban-env-host's curve support. It is a proc-macro (no runtime code in any contract wasm) and has no safe upgrade. Re-review when soroban-sdk's env-host drops ark-ff or ark-ff replaces paste. Review by 2027-01-15." },
+    { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5.5 is pinned by refund-policy-vdf's VDF arithmetic and by the k256/p256/elliptic-curve 0.13 stack in soroban-env-host 27.x; the fixed 0.7.6 line is semver-incompatible with that tree (`cargo update -p crypto-bigint --precise 0.7.6` fails), so only a soroban-sdk bump can clear it. The advisory concerns secret-dependent timing in operations this tree runs on public inputs only: VDF challenges/proofs and the RSA modulus (whose factors are discarded), plus host-side signature verification of public signatures. Re-review when soroban-sdk ships an elliptic-curve 0.14 / crypto-bigint 0.7 tree. Review by 2026-12-31." },
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 is pinned by ed25519-dalek 2.x inside soroban-env-host / soroban-sdk 29; the fix is only in 5.1.0, which that tree cannot take, and 4.1.3 is the newest 4.x. The 5.x copy in the tree is already on 5.1.0. For 4.0.0-4.1.3 the bug needs the AVX-512 backend, which is only selected when the crate is compiled with nightly and run on an x86_64 CPU with avx512ifma/avx512vl. Here the crate is built with stable in CI and for tests, contracts ship as wasm32 (not x86_64), and the nightly toolchain only drives the soroban-cost-linter, which never runs curve arithmetic. Re-review when soroban-sdk moves to ed25519-dalek 3 / curve25519-dalek 5. Review by 2027-01-31." },
+]
 
 [licenses]
-version = 1
-unwrap = true
 allow = [
     "MIT",
     "Apache-2.0",
+    # Permissive licenses already present in the tree through soroban-sdk's
+    # crypto and wasm dependencies (curve25519/ed25519-dalek, unicode-ident,
+    # wasmparser). All are OSI-approved and FSF Free/Libre.
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "Unicode-3.0",
 ]
+confidence-threshold = 0.8
+# Workspace crates that inherit the MIT license from `[workspace.package]` but
+# do not repeat it in their own manifest (no `license.workspace = true`).
+# Adding that field to each manifest is the real fix and is a follow-up
+# outside this issue's file ownership; until then their license is declared
+# here, matching the workspace license.
+[[licenses.clarify]]
+crate = "accensa-common"
+expression = "MIT"
+license-files = []
+
+[[licenses.clarify]]
+crate = "multisig-account"
+expression = "MIT"
+license-files = []
+
+[[licenses.clarify]]
+crate = "receipt-shard"
+expression = "MIT"
+license-files = []
+
+[[licenses.clarify]]
+crate = "testutils"
+expression = "MIT"
+license-files = []
+
+[[licenses.clarify]]
+crate = "upto-authorization"
+expression = "MIT"
+license-files = []
 
 [bans]
-version = 1
+# Duplicate transitive versions are reported (and reviewed) but do not fail
+# the gate; one version per crate is not achievable for a Soroban SDK tree.
 multiple-versions = "warn"
+# Count dev-dependencies too: a second SDK generation usually arrives through
+# `[dev-dependencies]`, so filtering dev-only crates would hide exactly the
+# finding this gate exists to surface.
+multiple-versions-include-dev = true
 
 [sources]
-version = 1
+unknown-registry = "warn"
+unknown-git = "warn"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

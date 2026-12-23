@@ -1,4 +1,5 @@
 use super::*;
+use crate::events::SCHEMA_VERSION;
 use soroban_sdk::{
     testutils::{Address as _, Ledger},
     vec, Address, Bytes, BytesN, Env,
@@ -31,6 +32,23 @@ fn setup() -> (Env, ReceiptAnchorClient<'static>, Address) {
 
 fn init(env: &Env, client: &ReceiptAnchorClient, merchant: &Address) {
     client.initialize(merchant, &shard_wasm_hash(env));
+    // Arm the router with a bounty asset so `get_or_create_shard` can deploy
+    // (issue #998). Written straight to instance storage so the exact-event
+    // assertions in this file see no extra configuration event.
+    let token = env
+        .register_stellar_asset_contract_v2(Address::generate(env))
+        .address();
+    env.as_contract(&client.address, || {
+        env.storage().instance().set(&DataKey::BountyAsset, &token);
+    });
+}
+
+fn build_proof(env: &Env, siblings: &[[u8; 32]]) -> soroban_sdk::Vec<BytesN<32>> {
+    let mut proof = soroban_sdk::Vec::new(env);
+    for sibling in siblings {
+        proof.push_back(BytesN::from_array(env, sibling));
+    }
+    proof
 }
 
 fn hash_pair(env: &Env, a: &BytesN<32>, b: &BytesN<32>) -> BytesN<32> {
@@ -584,10 +602,7 @@ fn test_shared_vectors_match_typescript_sdk() {
         let root = BytesN::from_array(&env, &v.root);
         let leaf = BytesN::from_array(&env, &v.leaf);
 
-        let mut proof = vec![&env];
-        for sibling in v.proof {
-            proof.push_back(BytesN::from_array(&env, sibling));
-        }
+        let proof = build_proof(&env, v.proof);
 
         let batch_id = client
             .try_anchor_batch(&DEFAULT_SHARD, &root, &(v.proof.len() as u32), &0, &100)
@@ -1221,6 +1236,30 @@ fn test_spam_beyond_burst_rejected() {
 }
 
 #[test]
+fn interval_configures_the_live_bucket() {
+    let (env, client, merchant) = setup();
+    init(&env, &client, &merchant);
+    env.ledger().with_mut(|li| li.timestamp = 1000);
+    client.set_anchor_rate_limit(&4, &30);
+    assert_eq!(client.get_min_anchor_interval(), 0);
+    client.anchor_batch(&DEFAULT_SHARD, &root_of(&env, 1), &1, &0, &10);
+
+    env.ledger().with_mut(|li| li.timestamp = 1059);
+    client.set_min_anchor_interval(&60);
+    assert_eq!(client.get_anchor_rate_limit().burst_capacity, 1);
+    client.anchor_batch(&DEFAULT_SHARD, &root_of(&env, 2), &1, &11, &20);
+    env.ledger().with_mut(|li| li.timestamp = 1118);
+    assert_eq!(
+        client.try_anchor_batch(&DEFAULT_SHARD, &root_of(&env, 3), &1, &21, &30),
+        Err(Ok(Error::AnchorRateLimited))
+    );
+    env.ledger().with_mut(|li| li.timestamp = 1119);
+    client.anchor_batch(&DEFAULT_SHARD, &root_of(&env, 3), &1, &21, &30);
+    client.set_min_anchor_interval(&0);
+    client.anchor_batch(&DEFAULT_SHARD, &root_of(&env, 4), &1, &31, &40);
+}
+
+#[test]
 fn test_tokens_refill_after_interval() {
     let (env, client, merchant) = setup();
     init(&env, &client, &merchant);
@@ -1744,10 +1783,28 @@ fn test_anchor_interval_updated_event_emitted() {
         Symbol::new(&env, "new_interval").into_val(&env),
         90u32.into_val(&env),
     );
+    let mut rate = Map::<Val, Val>::new(&env);
+    rate.set(
+        Symbol::new(&env, "ledger").into_val(&env),
+        900u32.into_val(&env),
+    );
+    rate.set(
+        Symbol::new(&env, "new_burst_capacity").into_val(&env),
+        1u32.into_val(&env),
+    );
+    rate.set(
+        Symbol::new(&env, "new_refill_interval_secs").into_val(&env),
+        90u32.into_val(&env),
+    );
     assert_eq!(
         env.events().all().filter_by_contract(&client.address),
         vec![
             &env,
+            (
+                client.address.clone(),
+                (Symbol::new(&env, "rate_limit_updated_event"), 0u32, 0u32).into_val(&env),
+                rate.into_val(&env)
+            ),
             (
                 client.address.clone(),
                 (Symbol::new(&env, "anchor_interval_updated_event"), 0u32).into_val(&env),
@@ -1768,10 +1825,28 @@ fn test_anchor_interval_updated_event_emitted() {
         Symbol::new(&env, "new_interval").into_val(&env),
         0u32.into_val(&env),
     );
+    let mut rate = Map::<Val, Val>::new(&env);
+    rate.set(
+        Symbol::new(&env, "ledger").into_val(&env),
+        900u32.into_val(&env),
+    );
+    rate.set(
+        Symbol::new(&env, "new_burst_capacity").into_val(&env),
+        0u32.into_val(&env),
+    );
+    rate.set(
+        Symbol::new(&env, "new_refill_interval_secs").into_val(&env),
+        0u32.into_val(&env),
+    );
     assert_eq!(
         env.events().all().filter_by_contract(&client.address),
         vec![
             &env,
+            (
+                client.address.clone(),
+                (Symbol::new(&env, "rate_limit_updated_event"), 1u32, 90u32).into_val(&env),
+                rate.into_val(&env)
+            ),
             (
                 client.address.clone(),
                 (Symbol::new(&env, "anchor_interval_updated_event"), 90u32).into_val(&env),
@@ -1805,6 +1880,22 @@ fn test_prune_event_emitted_with_deleted_range() {
 
     let mut data = Map::<Val, Val>::new(&env);
     data.set(
+        Symbol::new(&env, "schema_version").into_val(&env),
+        SCHEMA_VERSION.into_val(&env),
+    );
+    data.set(
+        Symbol::new(&env, "timestamp").into_val(&env),
+        env.ledger().timestamp().into_val(&env),
+    );
+    data.set(
+        Symbol::new(&env, "shard_id").into_val(&env),
+        DEFAULT_SHARD.into_val(&env),
+    );
+    data.set(
+        Symbol::new(&env, "start_batch_id").into_val(&env),
+        1u64.into_val(&env),
+    );
+    data.set(
         Symbol::new(&env, "end_batch_id").into_val(&env),
         3u64.into_val(&env),
     );
@@ -1814,7 +1905,12 @@ fn test_prune_event_emitted_with_deleted_range() {
             &env,
             (
                 client.address.clone(),
-                (Symbol::new(&env, "prune_event"), DEFAULT_SHARD, 1u64).into_val(&env),
+                (
+                    Symbol::new(&env, "receipt"),
+                    Symbol::new(&env, "prune"),
+                    1u64
+                )
+                    .into_val(&env),
                 data.into_val(&env)
             )
         ]
@@ -1853,25 +1949,21 @@ fn test_prune_event_isolated_per_shard() {
 
     let mut data = Map::<Val, Val>::new(&env);
     data.set(
-        Symbol::new(&env, "end_batch_id").into_val(&env),
-        2u64.into_val(&env),
+        Symbol::new(&env, "schema_version").into_val(&env),
+        SCHEMA_VERSION.into_val(&env),
     );
-    assert_eq!(
-        env.events().all().filter_by_contract(&client.address),
-        vec![
-            &env,
-            (
-                client.address.clone(),
-                (Symbol::new(&env, "prune_event"), 1u64, 1u64).into_val(&env),
-                data.into_val(&env)
-            )
-        ]
+    data.set(
+        Symbol::new(&env, "timestamp").into_val(&env),
+        env.ledger().timestamp().into_val(&env),
     );
-
-    // ...and pruning shard 2 afterwards reports shard 2's own range.
-    client.prune_batches(&2, &400);
-
-    let mut data = Map::<Val, Val>::new(&env);
+    data.set(
+        Symbol::new(&env, "shard_id").into_val(&env),
+        1u64.into_val(&env),
+    );
+    data.set(
+        Symbol::new(&env, "start_batch_id").into_val(&env),
+        1u64.into_val(&env),
+    );
     data.set(
         Symbol::new(&env, "end_batch_id").into_val(&env),
         2u64.into_val(&env),
@@ -1882,9 +1974,531 @@ fn test_prune_event_isolated_per_shard() {
             &env,
             (
                 client.address.clone(),
-                (Symbol::new(&env, "prune_event"), 2u64, 1u64).into_val(&env),
+                (
+                    Symbol::new(&env, "receipt"),
+                    Symbol::new(&env, "prune"),
+                    1u64
+                )
+                    .into_val(&env),
                 data.into_val(&env)
             )
         ]
+    );
+
+    // ...and pruning shard 2 afterwards reports shard 2's own range.
+    client.prune_batches(&2, &400);
+
+    let mut data = Map::<Val, Val>::new(&env);
+    data.set(
+        Symbol::new(&env, "schema_version").into_val(&env),
+        SCHEMA_VERSION.into_val(&env),
+    );
+    data.set(
+        Symbol::new(&env, "timestamp").into_val(&env),
+        env.ledger().timestamp().into_val(&env),
+    );
+    data.set(
+        Symbol::new(&env, "shard_id").into_val(&env),
+        2u64.into_val(&env),
+    );
+    data.set(
+        Symbol::new(&env, "start_batch_id").into_val(&env),
+        1u64.into_val(&env),
+    );
+    data.set(
+        Symbol::new(&env, "end_batch_id").into_val(&env),
+        2u64.into_val(&env),
+    );
+    assert_eq!(
+        env.events().all().filter_by_contract(&client.address),
+        vec![
+            &env,
+            (
+                client.address.clone(),
+                (
+                    Symbol::new(&env, "receipt"),
+                    Symbol::new(&env, "prune"),
+                    1u64
+                )
+                    .into_val(&env),
+                data.into_val(&env)
+            )
+        ]
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Admin transfer tests (issue #293 / #288)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_transfer_admin_proposes_without_changing_current_admin() {
+    let (env, client, merchant) = setup();
+    init(&env, &client, &merchant);
+
+    let new_admin = Address::generate(&env);
+    client.transfer_admin(&new_admin);
+
+    assert_eq!(
+        client.get_admin(),
+        merchant,
+        "current admin must not change"
+    );
+    assert_eq!(client.get_pending_admin(), new_admin);
+}
+
+#[test]
+fn test_accept_admin_completes_two_step_transfer() {
+    let (env, client, merchant) = setup();
+    init(&env, &client, &merchant);
+
+    let new_admin = Address::generate(&env);
+    client.transfer_admin(&new_admin);
+    client.accept_admin();
+
+    assert_eq!(client.get_admin(), new_admin);
+    assert_eq!(
+        client.try_get_pending_admin(),
+        Err(Ok(Error::NoPendingTransfer)),
+        "pending proposal must be cleared after acceptance"
+    );
+    // Former admin is no longer recognized.
+    let _ = merchant; // merchant variable consumed to silence dead-code lint
+}
+
+#[test]
+fn test_get_pending_admin_fails_without_transfer() {
+    let (env, client, merchant) = setup();
+    init(&env, &client, &merchant);
+
+    assert_eq!(
+        client.try_get_pending_admin(),
+        Err(Ok(Error::NoPendingTransfer))
+    );
+}
+
+#[test]
+fn test_accept_admin_fails_without_pending_transfer() {
+    let (env, client, merchant) = setup();
+    init(&env, &client, &merchant);
+
+    assert_eq!(client.try_accept_admin(), Err(Ok(Error::NoPendingTransfer)));
+}
+
+#[test]
+fn test_double_accept_admin_fails() {
+    let (env, client, merchant) = setup();
+    init(&env, &client, &merchant);
+
+    let new_admin = Address::generate(&env);
+    client.transfer_admin(&new_admin);
+    client.accept_admin();
+
+    assert_eq!(
+        client.try_accept_admin(),
+        Err(Ok(Error::NoPendingTransfer)),
+        "second accept must fail once the proposal is consumed"
+    );
+    let _ = merchant;
+}
+
+// ---------------------------------------------------------------------------
+// Anchor event canonical-topic tests (issue #293 / #379)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_anchor_event_uses_canonical_topics() {
+    let (env, client, merchant) = setup();
+    init(&env, &client, &merchant);
+
+    // First call creates the shard (emits shard_created_event too); use a
+    // second call so only the receipt/anchor event appears in events().all().
+    let root1 = BytesN::from_array(&env, &[8u8; 32]);
+    client.anchor_batch(&DEFAULT_SHARD, &root1, &1, &0, &9);
+
+    let root = BytesN::from_array(&env, &[9u8; 32]);
+    client.anchor_batch(&DEFAULT_SHARD, &root, &5, &10, &20);
+
+    let mut data = Map::<Val, Val>::new(&env);
+    data.set(
+        Symbol::new(&env, "schema_version").into_val(&env),
+        SCHEMA_VERSION.into_val(&env),
+    );
+    data.set(
+        Symbol::new(&env, "timestamp").into_val(&env),
+        env.ledger().timestamp().into_val(&env),
+    );
+    data.set(
+        Symbol::new(&env, "root").into_val(&env),
+        root.into_val(&env),
+    );
+    data.set(
+        Symbol::new(&env, "shard_id").into_val(&env),
+        DEFAULT_SHARD.into_val(&env),
+    );
+    data.set(
+        Symbol::new(&env, "count").into_val(&env),
+        5u32.into_val(&env),
+    );
+    data.set(
+        Symbol::new(&env, "period_start").into_val(&env),
+        10u64.into_val(&env),
+    );
+    data.set(
+        Symbol::new(&env, "period_end").into_val(&env),
+        20u64.into_val(&env),
+    );
+    data.set(
+        Symbol::new(&env, "anchored_ledger").into_val(&env),
+        env.ledger().sequence().into_val(&env),
+    );
+
+    assert_eq!(
+        env.events().all().filter_by_contract(&client.address),
+        vec![
+            &env,
+            (
+                client.address.clone(),
+                (
+                    Symbol::new(&env, "receipt"),
+                    Symbol::new(&env, "anchor"),
+                    2u64
+                )
+                    .into_val(&env),
+                data.into_val(&env)
+            )
+        ]
+    );
+}
+
+// ── verify_receipt_leaf ────────────────────────────────────────────────────
+
+fn tree_proof(
+    env: &Env,
+    tree: &crate::merkle::test_tree::Tree,
+    i: usize,
+) -> soroban_sdk::Vec<BytesN<32>> {
+    build_proof(env, &tree.proof(i))
+}
+
+#[test]
+fn test_verify_receipt_leaf_every_leaf_of_max_batch() {
+    use crate::merkle::test_tree::{leaves, Tree};
+    let (env, client, merchant) = setup();
+    init(&env, &client, &merchant);
+
+    let ls = leaves(1000);
+    let tree = Tree::new(&ls);
+    let root = BytesN::from_array(&env, &tree.root());
+    client.anchor_batch(&DEFAULT_SHARD, &root, &1000, &0, &100);
+
+    for (i, leaf) in ls.iter().enumerate() {
+        assert!(
+            client.verify_receipt_leaf(
+                &DEFAULT_SHARD,
+                &root,
+                &BytesN::from_array(&env, leaf),
+                &tree_proof(&env, &tree, i)
+            ),
+            "leaf {i}"
+        );
+    }
+}
+
+#[test]
+fn test_verify_receipt_leaf_rejects_corrupted_branches() {
+    use crate::merkle::test_tree::{leaves, Tree};
+    let (env, client, merchant) = setup();
+    init(&env, &client, &merchant);
+
+    let ls = leaves(8);
+    let tree = Tree::new(&ls);
+    let root = BytesN::from_array(&env, &tree.root());
+    client.anchor_batch(&DEFAULT_SHARD, &root, &8, &0, &100);
+    let leaf = BytesN::from_array(&env, &ls[3]);
+    let good = tree.proof(3);
+
+    let verify = |leaf: &BytesN<32>, proof: &[[u8; 32]]| {
+        client.verify_receipt_leaf(&DEFAULT_SHARD, &root, leaf, &build_proof(&env, proof))
+    };
+    assert!(verify(&leaf, &good));
+
+    // Each proof element with one bit flipped.
+    for level in 0..good.len() {
+        let mut bad = good.clone();
+        bad[level][0] ^= 1;
+        assert!(!verify(&leaf, &bad), "flipped level {level}");
+    }
+    // Wrong leaf, truncated proof, reordered proof, empty proof.
+    assert!(!verify(&BytesN::from_array(&env, &ls[4]), &good));
+    assert!(!verify(&leaf, &good[..2]));
+    assert!(!verify(&leaf, &[good[1], good[0], good[2]]));
+    assert!(!verify(&leaf, &[]));
+}
+
+#[test]
+fn test_verify_receipt_leaf_rejects_unknown_root() {
+    let (env, client, merchant) = setup();
+    init(&env, &client, &merchant);
+    let leaf = BytesN::from_array(&env, &[7u8; 32]);
+
+    // Nothing anchored yet: even a self-consistent single-leaf "tree" fails.
+    assert_eq!(
+        client.try_verify_receipt_leaf(&DEFAULT_SHARD, &leaf, &leaf, &vec![&env]),
+        Err(Ok(Error::RootNotFound))
+    );
+
+    // Anchored in another shard is not good enough.
+    client.anchor_batch(&1, &leaf, &1, &0, &10);
+    assert_eq!(
+        client.try_verify_receipt_leaf(&DEFAULT_SHARD, &leaf, &leaf, &vec![&env]),
+        Err(Ok(Error::RootNotFound))
+    );
+    assert!(client.verify_receipt_leaf(&1, &leaf, &leaf, &vec![&env]));
+}
+
+#[test]
+fn test_verify_receipt_leaf_rejects_oversize_proof() {
+    let (env, client, merchant) = setup();
+    init(&env, &client, &merchant);
+    let root = BytesN::from_array(&env, &[1u8; 32]);
+    client.anchor_batch(&DEFAULT_SHARD, &root, &1, &0, &10);
+
+    let proof = build_proof(&env, &[[2u8; 32]; 11]);
+    assert_eq!(
+        client.try_verify_receipt_leaf(&DEFAULT_SHARD, &root, &root, &proof),
+        Err(Ok(Error::ProofTooLong))
+    );
+}
+
+#[test]
+fn test_verify_receipt_leaf_before_initialize_fails() {
+    let (env, client, _merchant) = setup();
+    let leaf = BytesN::from_array(&env, &[7u8; 32]);
+    assert_eq!(
+        client.try_verify_receipt_leaf(&DEFAULT_SHARD, &leaf, &leaf, &vec![&env]),
+        Err(Ok(Error::NotInitialized))
+    );
+}
+
+#[test]
+fn test_verify_receipt_leaf_agrees_with_shard_verifier() {
+    // The router-side fold and the shard's own `verify_receipt` must accept
+    // exactly the same proofs.
+    use crate::merkle::test_tree::{leaves, Tree};
+    let (env, client, merchant) = setup();
+    init(&env, &client, &merchant);
+
+    let ls = leaves(37);
+    let tree = Tree::new(&ls);
+    let root = BytesN::from_array(&env, &tree.root());
+    let batch_id = client.anchor_batch(&DEFAULT_SHARD, &root, &37, &0, &100);
+
+    for (i, leaf) in ls.iter().enumerate() {
+        let leaf = BytesN::from_array(&env, leaf);
+        let proof = tree_proof(&env, &tree, i);
+        let by_root = client.verify_receipt_leaf(&DEFAULT_SHARD, &root, &leaf, &proof);
+        let by_batch = client.verify_receipt(&DEFAULT_SHARD, &batch_id, &leaf, &proof);
+        assert!(by_root && by_batch, "leaf {i}");
+    }
+}
+
+// zk_verifier structural-pre-filter boundary table. Every accept/reject arm
+// pinned so the "shape validation only, no pairing" contract is visible in
+// failing-test form, not prose alone. Mirrors the accept/reject arms of
+// verify_groth16 and verify_batch_zk_proof in src/zk_verifier.rs.
+#[test]
+fn zk_verifier_boundary_table() {
+    let env = Env::default();
+
+    fn proof(env: &Env, a: &[u8], b: &[u8], c: &[u8]) -> zk_verifier::ZkProof {
+        zk_verifier::ZkProof {
+            a: Bytes::from_slice(env, a),
+            b: Bytes::from_slice(env, b),
+            c: Bytes::from_slice(env, c),
+        }
+    }
+
+    fn vk(env: &Env, ic_count: usize) -> zk_verifier::VerifyingKey {
+        let mut ic = Vec::new(env);
+        for _ in 0..ic_count {
+            ic.push_back(Bytes::from_slice(env, &[1u8; 32]));
+        }
+        zk_verifier::VerifyingKey {
+            alpha_g1: Bytes::from_slice(env, &[2u8; 32]),
+            beta_g2: Bytes::from_slice(env, &[3u8; 32]),
+            gamma_g2: Bytes::from_slice(env, &[4u8; 32]),
+            delta_g2: Bytes::from_slice(env, &[5u8; 32]),
+            ic,
+        }
+    }
+
+    fn inputs(env: &Env, n: usize) -> Vec<BytesN<32>> {
+        let mut v = Vec::new(env);
+        for i in 0..n {
+            v.push_back(BytesN::from_array(env, &[i as u8; 32]));
+        }
+        v
+    }
+
+    let good_proof = proof(&env, &[9u8; 32], &[9u8; 32], &[9u8; 32]);
+    let good_vk = vk(&env, 2);
+    let good_inputs = inputs(&env, 1);
+
+    // 1. IC-count mismatch: vk.ic.len() (1) != public_inputs.len() + 1 (2) -> false
+    let bad_ic_vk = vk(&env, 1);
+    assert!(!zk_verifier::verify_groth16(&env, &good_proof, &bad_ic_vk, &good_inputs).unwrap());
+
+    // 2. Empty proof field (a) -> false
+    let empty_a_proof = proof(&env, &[], &[9u8; 32], &[9u8; 32]);
+    assert!(!zk_verifier::verify_groth16(&env, &empty_a_proof, &good_vk, &good_inputs).unwrap());
+
+    // 3. Sub-32-byte point (a, 16 bytes) -> false
+    let short_proof = proof(&env, &[9u8; 16], &[9u8; 32], &[9u8; 32]);
+    assert!(!zk_verifier::verify_groth16(&env, &short_proof, &good_vk, &good_inputs).unwrap());
+
+    // 4. All-zero point (a) -> false
+    let zero_proof = proof(&env, &[0u8; 32], &[9u8; 32], &[9u8; 32]);
+    assert!(!zk_verifier::verify_groth16(&env, &zero_proof, &good_vk, &good_inputs).unwrap());
+
+    // 5. Shaped-but-forged proof -> true (shape validation passes, no pairing check)
+    assert!(zk_verifier::verify_groth16(&env, &good_proof, &good_vk, &good_inputs).unwrap());
+
+    // verify_batch_zk_proof: count == 0 -> false
+    assert!(!zk_verifier::verify_batch_zk_proof(
+        &env,
+        &BytesN::from_array(&env, &[1u8; 32]),
+        &good_proof,
+        0,
+    )
+    .unwrap());
+
+    // verify_batch_zk_proof: empty proof field -> false
+    assert!(!zk_verifier::verify_batch_zk_proof(
+        &env,
+        &BytesN::from_array(&env, &[1u8; 32]),
+        &empty_a_proof,
+        1,
+    )
+    .unwrap());
+
+    // verify_batch_zk_proof: sub-32-byte point -> false
+    assert!(!zk_verifier::verify_batch_zk_proof(
+        &env,
+        &BytesN::from_array(&env, &[1u8; 32]),
+        &short_proof,
+        1,
+    )
+    .unwrap());
+
+    // verify_batch_zk_proof: all-zero point -> false
+    assert!(!zk_verifier::verify_batch_zk_proof(
+        &env,
+        &BytesN::from_array(&env, &[1u8; 32]),
+        &zero_proof,
+        1,
+    )
+    .unwrap());
+
+    // verify_batch_zk_proof: shaped-but-forged proof -> true
+    assert!(zk_verifier::verify_batch_zk_proof(
+        &env,
+        &BytesN::from_array(&env, &[1u8; 32]),
+        &good_proof,
+        1,
+    )
+    .unwrap());
+}
+
+#[test]
+fn verify_batch_zk_proof_rejects_zero_b_c_and_state_root() {
+    let env = Env::default();
+    let good_root = BytesN::from_array(&env, &[1u8; 32]);
+    let zero_root = BytesN::from_array(&env, &[0u8; 32]);
+    let good_a = Bytes::from_slice(&env, &[9u8; 64]);
+    let good_b = Bytes::from_slice(&env, &[9u8; 128]);
+    let good_c = Bytes::from_slice(&env, &[9u8; 64]);
+    let zero_a = Bytes::from_slice(&env, &[0u8; 64]);
+    let zero_b = Bytes::from_slice(&env, &[0u8; 128]);
+    let zero_c = Bytes::from_slice(&env, &[0u8; 64]);
+
+    let good_proof = zk_verifier::ZkProof {
+        a: good_a.clone(),
+        b: good_b.clone(),
+        c: good_c.clone(),
+    };
+    assert!(zk_verifier::verify_batch_zk_proof(&env, &good_root, &good_proof, 1).unwrap());
+
+    let zero_a_proof = zk_verifier::ZkProof {
+        a: zero_a,
+        b: good_b.clone(),
+        c: good_c.clone(),
+    };
+    assert!(!zk_verifier::verify_batch_zk_proof(&env, &good_root, &zero_a_proof, 1).unwrap());
+
+    let zero_b_proof = zk_verifier::ZkProof {
+        a: good_a.clone(),
+        b: zero_b,
+        c: good_c,
+    };
+    assert!(!zk_verifier::verify_batch_zk_proof(&env, &good_root, &zero_b_proof, 1).unwrap());
+
+    let zero_c_proof = zk_verifier::ZkProof {
+        a: good_a,
+        b: good_b,
+        c: zero_c,
+    };
+    assert!(!zk_verifier::verify_batch_zk_proof(&env, &good_root, &zero_c_proof, 1).unwrap());
+
+    assert!(!zk_verifier::verify_batch_zk_proof(&env, &zero_root, &good_proof, 1).unwrap());
+}
+
+#[test]
+fn anchor_batch_zk_rejects_zeroed_points_and_state_root() {
+    let (env, client, merchant) = setup();
+    init(&env, &client, &merchant);
+
+    let state_root = BytesN::from_array(&env, &[42u8; 32]);
+    let zero_root = BytesN::from_array(&env, &[0u8; 32]);
+    let good_proof = ZkProof {
+        a: Bytes::from_slice(&env, &[1u8; 64]),
+        b: Bytes::from_slice(&env, &[2u8; 128]),
+        c: Bytes::from_slice(&env, &[3u8; 64]),
+    };
+
+    let zero_b_proof = ZkProof {
+        a: Bytes::from_slice(&env, &[1u8; 64]),
+        b: Bytes::from_slice(&env, &[0u8; 128]),
+        c: Bytes::from_slice(&env, &[3u8; 64]),
+    };
+    assert_eq!(
+        client.try_anchor_batch_zk(&DEFAULT_SHARD, &state_root, &zero_b_proof, &50, &100, &200),
+        Err(Ok(Error::InvalidProof))
+    );
+
+    let zero_c_proof = ZkProof {
+        a: Bytes::from_slice(&env, &[1u8; 64]),
+        b: Bytes::from_slice(&env, &[2u8; 128]),
+        c: Bytes::from_slice(&env, &[0u8; 64]),
+    };
+    assert_eq!(
+        client.try_anchor_batch_zk(&DEFAULT_SHARD, &state_root, &zero_c_proof, &50, &100, &200),
+        Err(Ok(Error::InvalidProof))
+    );
+
+    assert_eq!(
+        client.try_anchor_batch_zk(&DEFAULT_SHARD, &zero_root, &good_proof, &50, &100, &200),
+        Err(Ok(Error::InvalidProof))
+    );
+}
+
+/// #1138: `deploy.sh` compares this with the version in Cargo.toml, so it must
+/// be exactly the package version.
+#[test]
+fn get_version_reports_the_package_version() {
+    let (env, client, _merchant) = setup();
+    assert_eq!(
+        client.get_version(),
+        soroban_sdk::String::from_str(&env, env!("CARGO_PKG_VERSION"))
     );
 }

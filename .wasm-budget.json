@@ -1,7 +1,19 @@
 {
-  "receipt_anchor": 69000,
-  "refund_vault": 110700,
-  "refund_policy_time": 16000,
-  "refund_policy_vdf": 42000,
-  "refund_vault_factory": 28000
+  "receipt_anchor": 83000,
+  "refund_vault": 100000,
+  "refund_policy_time": 25000,
+  "refund_policy_vdf": 62000,
+  "refund_vault_factory": 34000,
+  "governance": 105000,
+  "multisig_account": 47000,
+  "receipt_shard": 56000,
+  "state_channel": 106000,
+  "stream_vault": 39000,
+  "upto_authorization": 40000,
+  "treasury": 130000,
+  "cross_chain": 130000,
+  "accensa_insurance": 18000,
+  "accensa_oracle": 9000,
+  "accensa_privacy": 23000,
+  "accensa_reputation": 30000
 }

@@ -26,7 +26,14 @@ git config blame.ignoreRevsFile .git-blame-ignore-revs
 ## Submitting a Pull Request
 
 - Ensure your code follows the existing Rust style conventions.
-- Run all local build and test commands (e.g., `cargo build --target wasm32v1-none --release`, `cargo test`) before submitting.
+- Run all local build and test commands before submitting:
+  ```bash
+  cargo fmt --all -- --check
+  cargo clippy --locked --all-targets -- -D warnings
+  cargo build --locked --workspace --exclude testutils --target wasm32v1-none --release
+  cargo test --locked --workspace
+  ```
+  A bare `cargo build`/`cargo test` only covers the narrower `default-members` set, so pass `--workspace` to match CI. Pass `--locked` so Cargo refuses to silently resolve or drift `Cargo.lock`, matching the reproducible dependency graph enforced by CI.
 - Provide a clear and descriptive PR title and description.
 - Link to any relevant open issues in your PR description (e.g. `Closes #123`).
 - **Changelog Enforcement**: Any PR modifying contract source code (`contracts/**/src/**`) must include an entry in [`CHANGELOG.md`](CHANGELOG.md) under `## [Unreleased]`.
@@ -55,8 +62,8 @@ If a legitimate contract modification or optimization increases resource usage a
 1. **Verify Necessity**: Confirm that the cost increase is expected and cannot be mitigated through code optimization.
 2. **Measure New Baseline**: Run the cost regression tests locally with unoptimized debug builds:
    ```bash
-   cargo test --package receipt-anchor benchmark_gas_and_cpu_instructions
-   cargo test --package refund-vault test_refund_resource_cost_budget
+   cargo test --locked --package receipt-anchor benchmark_gas_and_cpu_instructions
+   cargo test --locked --package refund-vault test_refund_resource_cost_budget
    ```
 3. **Update Constants**: Update the baseline constants (`ANCHOR_BATCH_BASELINE_CPU`, `ANCHOR_BATCH_BASELINE_MEM`, `VERIFY_RECEIPT_BASELINE_CPU`, `VERIFY_RECEIPT_BASELINE_MEM`, `REFUND_BASELINE_CPU`, `REFUND_BASELINE_MEM`) in the respective `fuzz_test.rs` files to reflect the new measured values.
 4. **Document in PR**: In your pull request description, explicitly note the baseline update, state the measured values before and after, and explain why the increased resource consumption is necessary.

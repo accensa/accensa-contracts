@@ -24,8 +24,8 @@ use std::string::{String, ToString};
 use super::*;
 use budget_macros::budget_cpu_lt;
 use soroban_sdk::{
-    testutils::{Address as _, Ledger},
-    vec, Address, Bytes, BytesN, Env, Vec,
+    testutils::{Address as _, Events as _, Ledger},
+    vec, Address, Bytes, BytesN, Env, IntoVal, Symbol, Vec,
 };
 
 /// Logical shard used by these budget tests (single-stream).
@@ -48,6 +48,21 @@ fn setup_router(env: &Env) -> (ReceiptAnchorClient<'static>, Address) {
         env,
         "../../target/wasm32v1-none/release/receipt_anchor.wasm",
     );
+
+    // The entry point under measurement shares this test "transaction" with the
+    // two WASM uploads below — ~130 KB of writes against a 132 KB Mainnet
+    // per-transaction write budget. A real deployment uploads contract code in
+    // its own transaction and never shares one with the call under test, so
+    // with Mainnet limits enforced it is that harness overhead, not the
+    // contract, that fails `budget_prune_batches_100` (whose own writes are
+    // ~38 bytes per pruned batch). Disable invocation resource limits here, as
+    // the SDK recommends for tests whose resource usage is intentional: the
+    // gates this file is actually responsible for are the `budget_cpu_lt` CPU
+    // assertions, plus the explicit `TX_MAX_*` checks in `measure_*` below,
+    // none of which rely on host enforcement. Every test also points the CPU
+    // budget at just the measured call via `budget().reset_unlimited()`.
+    env.cost_estimate().disable_resource_limits();
+
     #[allow(deprecated)]
     let shard_wasm_hash = env.deployer().upload_contract_wasm(shard_wasm);
     #[allow(deprecated)]
@@ -56,6 +71,15 @@ fn setup_router(env: &Env) -> (ReceiptAnchorClient<'static>, Address) {
     env.mock_all_auths();
     let merchant = Address::generate(env);
     client.initialize(&merchant, &shard_wasm_hash);
+    // Every shard deploys with the router's configured bounty asset (#998).
+    let token = env
+        .register_stellar_asset_contract_v2(Address::generate(env))
+        .address();
+    env.as_contract(&client.address, || {
+        env.storage()
+            .instance()
+            .set(&crate::DataKey::BountyAsset, &token);
+    });
     (client, merchant)
 }
 
@@ -107,8 +131,10 @@ fn build_tree(env: &Env, depth: u32) -> (BytesN<32>, Vec<BytesN<32>>) {
     (layer.get(0).unwrap(), proof)
 }
 
+// Baseline 2_857_051 (re-measured after the shard diagnostics counters,
+// #419) * 1.15.
 #[test]
-#[budget_cpu_lt(2_780_000)]
+#[budget_cpu_lt(3_286_000)]
 fn budget_anchor_batch_count_1() {
     let env = Env::default();
     let (client, _) = setup_router(&env);
@@ -117,8 +143,10 @@ fn budget_anchor_batch_count_1() {
     client.anchor_batch(&DEFAULT_SHARD, &root, &1, &0, &10);
 }
 
+// Baseline 2_857_051 (re-measured after the shard diagnostics counters,
+// #419) * 1.15.
 #[test]
-#[budget_cpu_lt(2_780_000)]
+#[budget_cpu_lt(3_286_000)]
 fn budget_anchor_batch_count_500() {
     let env = Env::default();
     let (client, _) = setup_router(&env);
@@ -127,8 +155,10 @@ fn budget_anchor_batch_count_500() {
     client.anchor_batch(&DEFAULT_SHARD, &root, &500, &0, &10);
 }
 
+// Baseline 2_857_051 (re-measured after the shard diagnostics counters,
+// #419) * 1.15.
 #[test]
-#[budget_cpu_lt(2_780_000)]
+#[budget_cpu_lt(3_286_000)]
 fn budget_anchor_batch_count_1000() {
     let env = Env::default();
     let (client, _) = setup_router(&env);
@@ -184,4 +214,195 @@ fn budget_prune_batches_100() {
     env.ledger().with_mut(|li| li.sequence_number = 1_000_000);
     env.cost_estimate().budget().reset_unlimited();
     client.prune_batches(&DEFAULT_SHARD, &500_000);
+}
+
+// Baseline 892_836 (see docs/BENCHMARKS.md) * 1.15.
+#[test]
+#[budget_cpu_lt(1_027_000)]
+fn budget_verify_receipt_leaf_depth_1() {
+    let env = Env::default();
+    let (client, _) = setup_router(&env);
+    let (root, proof) = build_tree(&env, 1);
+    let leaf = BytesN::from_array(&env, &[0u8; 32]);
+    client.anchor_batch(&DEFAULT_SHARD, &root, &2, &0, &100);
+    env.cost_estimate().budget().reset_unlimited();
+    assert!(client.verify_receipt_leaf(&DEFAULT_SHARD, &root, &leaf, &proof));
+}
+
+// Baseline 2_811_397 (see docs/BENCHMARKS.md) * 1.15.
+#[test]
+#[budget_cpu_lt(3_233_000)]
+fn budget_verify_receipt_leaf_depth_10() {
+    let env = Env::default();
+    let (client, _) = setup_router(&env);
+    let (root, proof) = build_tree(&env, 10);
+    let leaf = BytesN::from_array(&env, &[0u8; 32]);
+    client.anchor_batch(&DEFAULT_SHARD, &root, &MAX_BATCH_SIZE, &0, &100);
+    env.cost_estimate().budget().reset_unlimited();
+    assert!(client.verify_receipt_leaf(&DEFAULT_SHARD, &root, &leaf, &proof));
+}
+
+/// Soroban per-transaction limits (mainnet network config).
+const TX_MAX_CPU_INSTRUCTIONS: u64 = 100_000_000;
+const TX_MAX_MEMORY_BYTES: u64 = 41_943_040;
+
+/// Measures `verify_receipt_leaf` CPU and memory at every proof depth up to
+/// `MAX_PROOF_LEN`, in WASM mode, and prints them for `docs/BENCHMARKS.md`.
+/// Fails if the worst case uses more than 10% of either per-transaction
+/// limit, leaving room for the caller's own work in the same transaction.
+#[test]
+fn measure_verify_receipt_leaf_by_depth() {
+    for depth in 0..=MAX_PROOF_LEN {
+        // Eleven envs, each embedding both WASMs: skip the snapshot files.
+        let env = Env::new_with_config(soroban_sdk::testutils::EnvTestConfig {
+            capture_snapshot_at_drop: false,
+        });
+        let (client, _) = setup_router(&env);
+        let (root, proof) = if depth == 0 {
+            let leaf = BytesN::from_array(&env, &[0u8; 32]);
+            (leaf, vec![&env])
+        } else {
+            build_tree(&env, depth)
+        };
+        let leaf = BytesN::from_array(&env, &[0u8; 32]);
+        client.anchor_batch(&DEFAULT_SHARD, &root, &MAX_BATCH_SIZE, &0, &100);
+
+        env.cost_estimate().budget().reset_unlimited();
+        assert!(client.verify_receipt_leaf(&DEFAULT_SHARD, &root, &leaf, &proof));
+        let cpu = env.cost_estimate().budget().cpu_instruction_cost();
+        let mem = env.cost_estimate().budget().memory_bytes_cost();
+        std::println!("BENCHMARK verify_receipt_leaf depth={depth} cpu={cpu} mem={mem}");
+
+        assert!(
+            cpu * 10 < TX_MAX_CPU_INSTRUCTIONS,
+            "depth {depth}: cpu {cpu}"
+        );
+        assert!(mem * 10 < TX_MAX_MEMORY_BYTES, "depth {depth}: mem {mem}");
+    }
+}
+
+// ── Canonical event schema and signature message (#697) ─────────────────────
+//
+// `ReceiptAction::topic`, `events::publish` and `signatures::canonical_message`
+// were not named by any test in this workspace. These tests drive each unit and
+// assert the exact symbol, event tuple or byte layout it produces, rather than
+// only that the call succeeded.
+
+/// `ReceiptAction::topic` maps each variant to the symbol an indexer
+/// subscribes to; both arms of the match are pinned.
+#[test]
+fn receipt_action_topic_maps_each_variant() {
+    let env = Env::default();
+    assert_eq!(
+        events::ReceiptAction::Anchor.topic(&env),
+        Symbol::new(&env, "anchor")
+    );
+    assert_eq!(
+        events::ReceiptAction::Prune.topic(&env),
+        Symbol::new(&env, "prune")
+    );
+}
+
+/// `events::publish` writes the canonical `(receipt, action, anchor_id)` topic
+/// tuple with the payload as the data map — the anchor arm, with a scalar
+/// payload.
+#[test]
+fn publish_writes_canonical_anchor_event() {
+    let env = Env::default();
+    let cid = env.register(ReceiptAnchor, ());
+
+    env.as_contract(&cid, || {
+        events::publish(&env, events::ReceiptAction::Anchor, 7, 5u32);
+    });
+
+    assert_eq!(
+        env.events().all().filter_by_contract(&cid),
+        vec![
+            &env,
+            (
+                cid.clone(),
+                (
+                    Symbol::new(&env, "receipt"),
+                    Symbol::new(&env, "anchor"),
+                    7u64
+                )
+                    .into_val(&env),
+                5u32.into_val(&env)
+            )
+        ]
+    );
+}
+
+/// The prune arm of `events::publish`, with a `PrunePayload` struct: the data
+/// map is the payload's own encoding, not a wrapped envelope.
+#[test]
+fn publish_writes_canonical_prune_event() {
+    let env = Env::default();
+    let cid = env.register(ReceiptAnchor, ());
+
+    let payload = events::PrunePayload {
+        schema_version: events::SCHEMA_VERSION,
+        timestamp: 1_700_000_000,
+        shard_id: 3,
+        start_batch_id: 10,
+        end_batch_id: 12,
+    };
+    env.as_contract(&cid, || {
+        events::publish(&env, events::ReceiptAction::Prune, 9, payload.clone());
+    });
+
+    assert_eq!(
+        env.events().all().filter_by_contract(&cid),
+        vec![
+            &env,
+            (
+                cid.clone(),
+                (
+                    Symbol::new(&env, "receipt"),
+                    Symbol::new(&env, "prune"),
+                    9u64
+                )
+                    .into_val(&env),
+                payload.into_val(&env)
+            )
+        ]
+    );
+}
+
+/// `signatures::canonical_message` lays out the message exactly as documented:
+/// `domain_len(u32 BE) || domain || payload_len(u32 BE) || payload ||
+/// signer_count(u32 BE) || pubkey_1(32) || ... || mask(u32 BE)`. The expected
+/// bytes are written by hand so the assertion pins the layout rather than
+/// re-deriving it.
+#[test]
+fn canonical_message_pins_documented_layout() {
+    let env = Env::default();
+    let domain = Bytes::from_slice(&env, b"d");
+    let payload = Bytes::from_slice(&env, &[0x9A, 0x9B]);
+    let k1 = BytesN::from_array(&env, &[0x11; 32]);
+    let k2 = BytesN::from_array(&env, &[0x22; 32]);
+    let mut keys = vec![&env];
+    keys.push_back(k1.clone());
+    keys.push_back(k2.clone());
+
+    let mut want: std::vec::Vec<u8> = std::vec::Vec::new();
+    want.extend_from_slice(&1u32.to_be_bytes());
+    want.push(b'd');
+    want.extend_from_slice(&2u32.to_be_bytes());
+    want.extend_from_slice(&[0x9A, 0x9B]);
+    want.extend_from_slice(&2u32.to_be_bytes());
+    want.extend_from_slice(&[0x11; 32]);
+    want.extend_from_slice(&[0x22; 32]);
+    want.extend_from_slice(&2u32.to_be_bytes());
+
+    assert_eq!(
+        signatures::canonical_message(&env, &domain, &payload, &keys, 0b10),
+        Bytes::from_slice(&env, &want)
+    );
+
+    // The mask is part of the signed bytes: flipping a bit changes the message
+    // even though every other input is identical.
+    let same_prefix = signatures::canonical_message(&env, &domain, &payload, &keys, 0b01);
+    let original = signatures::canonical_message(&env, &domain, &payload, &keys, 0b10);
+    assert_ne!(same_prefix, original);
 }

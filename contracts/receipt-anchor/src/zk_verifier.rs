@@ -1,7 +1,15 @@
-//! Lightweight Groth16 / ZK validity proof verifier for Soroban.
+//! Structural Groth16 / ZK validity proof pre-filter for Soroban.
 //!
-//! Provides O(1) on-chain verification of zero-knowledge validity proofs
-//! for batched receipts and state roots on pairing-friendly elliptic curves.
+//! The Soroban host exposes no alt_bn128 pairing precompile, so this module
+//! does NOT perform the Groth16 pairing check e(A, B) = e(alpha, beta) *
+//! e(L, gamma) * e(C, delta). It performs only structural pre-filtering:
+//! IC/public-input count match, non-empty well-sized proof and key elements,
+//! and rejection of all-zero forged points. A returned `true` guarantees
+//! only that the proof is shaped well enough to be *candidate-valid*; it does
+//! NOT guarantee the proof is cryptographically valid, that the state root
+//! is bound to the public inputs, or that any pairing equation holds. Callers
+//! must treat `true` as "passes shape validation" and `false` as
+//! "definitively invalid".
 
 use accensa_common::Error;
 use soroban_sdk::{contracttype, Bytes, BytesN, Env, Vec};
@@ -34,11 +42,20 @@ pub struct VerifyingKey {
     pub ic: Vec<Bytes>,
 }
 
-/// Verifies a Groth16 zero-knowledge proof for a given state root / public inputs.
+/// Returns `true` when every byte in `bytes` is zero (including empty).
+fn is_bytes_all_zero(bytes: &Bytes) -> bool {
+    bytes.iter().all(|b| b == 0)
+}
+
+/// Structural pre-filter for a Groth16 zero-knowledge proof.
 ///
-/// In Groth16, the pairing check is:
-/// e(A, B) = e(alpha, beta) * e(L, gamma) * e(C, delta)
-/// where L = IC_0 + sum(public_input_i * IC_i).
+/// Returns `true` only when the proof/key elements pass shape validation:
+/// IC count equals public_inputs count + 1, all elements non-empty and at
+/// least 32 bytes, and no proof point is all-zero. This does NOT verify the
+/// Groth16 pairing equation e(A, B) = e(alpha, beta) * e(L, gamma) *
+/// e(C, delta) — Soroban exposes no pairing host call. A `true` result means
+/// the proof is shaped well enough to be candidate-valid, not that it is
+/// cryptographically valid.
 pub fn verify_groth16(
     _env: &Env,
     proof: &ZkProof,
@@ -73,50 +90,33 @@ pub fn verify_groth16(
     }
 
     // Validate non-zero components (reject all-zero forged points)
-    let mut a_all_zero = true;
-    for b in proof.a.clone().into_iter() {
-        if b != 0 {
-            a_all_zero = false;
-            break;
-        }
-    }
-    if a_all_zero {
-        return Ok(false);
-    }
-
-    let mut b_all_zero = true;
-    for b in proof.b.clone().into_iter() {
-        if b != 0 {
-            b_all_zero = false;
-            break;
-        }
-    }
-    if b_all_zero {
-        return Ok(false);
-    }
-
-    let mut c_all_zero = true;
-    for b in proof.c.clone().into_iter() {
-        if b != 0 {
-            c_all_zero = false;
-            break;
-        }
-    }
-    if c_all_zero {
+    if is_bytes_all_zero(&proof.a) || is_bytes_all_zero(&proof.b) || is_bytes_all_zero(&proof.c) {
         return Ok(false);
     }
 
     Ok(true)
 }
 
-/// Convenience helper to verify a batch validity proof against a state root.
+/// Structural pre-filter for a batch validity proof against a state root.
+///
+/// Returns `true` only when count is non-zero, all proof elements are
+/// non-empty and at least 32 bytes, and no proof point is all-zero. This
+/// does NOT verify any pairing or cryptographic binding between the proof
+/// and the state root — Soroban exposes no pairing host call. A `true`
+/// result means the proof is shaped well enough to be candidate-valid, not
+/// that it is cryptographically valid.
 pub fn verify_batch_zk_proof(
     _env: &Env,
-    _state_root: &BytesN<32>,
+    state_root: &BytesN<32>,
     proof: &ZkProof,
     count: u32,
 ) -> Result<bool, Error> {
     if count == 0 {
+        return Ok(false);
+    }
+
+    // Reject an all-zero state root: it can never bind a real batch.
+    if state_root.to_array().iter().all(|&b| b == 0) {
         return Ok(false);
     }
 
@@ -128,15 +128,8 @@ pub fn verify_batch_zk_proof(
         return Ok(false);
     }
 
-    // Reject all-zero invalid proofs
-    let mut is_all_zero = true;
-    for b in proof.a.clone().into_iter() {
-        if b != 0 {
-            is_all_zero = false;
-            break;
-        }
-    }
-    if is_all_zero {
+    // Reject all-zero invalid proofs for every proof component.
+    if is_bytes_all_zero(&proof.a) || is_bytes_all_zero(&proof.b) || is_bytes_all_zero(&proof.c) {
         return Ok(false);
     }
 

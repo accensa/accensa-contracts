@@ -6,6 +6,9 @@
     <img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License" />
     <img src="https://img.shields.io/badge/soroban--sdk-27.0.4-orange.svg" alt="soroban--sdk 27" />
     <img src="https://img.shields.io/badge/testnet-deployed-success.svg" alt="Deployed on testnet" />
+    <a href="https://scorecard.dev/viewer/?uri=github.com/accensa/accensa-contracts">
+      <img src="https://api.scorecard.dev/projects/github.com/accensa/accensa-contracts/badge" alt="OpenSSF Scorecard" />
+    </a>
   </p>
   <p>
     <a href="DEPLOYMENTS.md"><strong>Live on Testnet</strong></a> ·
@@ -35,14 +38,27 @@ and disputes.
 
 ## The Solution
 
-Accensa bridges x402 to Stellar via two Soroban smart contracts:
+Accensa bridges x402 to Stellar around two core Soroban smart contracts (alongside 15 companion protocol contracts in `contracts/` for governance, treasury, streaming, multisig, cross-chain settlement, insurance, privacy, reputation, oracle, state channels, sharding, and refund policies):
 
 1. **ReceiptAnchor** — Merchants batch and anchor payment receipt roots on-chain using Merkle trees, giving agents verifiable proof of payment that survives server loss.
 2. **RefundVault** — A policy-bounded vault holding merchant float for automated refunds, restricted by time windows, balance limits, and merchant authorization.
 
+**ReceiptAnchor is immutable; RefundVault is admin-upgradeable.** The anchor ships
+with no upgrade entry point and no `update_current_contract_wasm`, so anchored
+receipts verify against one well-known contract ID for the life of the deployment.
+The vault, which holds live merchant float, exposes a deliberate two-phase
+`migrate_state` + `upgrade_wasm` path that is strictly `admin.require_auth()`-gated.
+Both postures are security choices, not omissions: see
+[ADR 003](docs/ADR-003-upgradeability.md) and
+[REFUND_VAULT_MIGRATION.md](docs/REFUND_VAULT_MIGRATION.md).
+
 ## Enforced Invariants & Test Coverage Mapping
 
-Enforced invariants, each covered by a test:
+Enforced invariants, each covered by a test. The index of all 17
+deployable contracts in the workspace (eight in more depth, the other nine with
+one key invariant each) lives in
+[`docs/INVARIANTS_INDEX.md`](docs/INVARIANTS_INDEX.md). The two original x402 contracts are
+summarised here:
 
 - **No double refunds** — a `payment_ref` can only be refunded once (`AlreadyRefunded`).
   *Mapped Test:* `contracts/refund-vault/src/test.rs` -> `test_double_refund_same_payment_ref_fails`
@@ -51,7 +67,7 @@ Enforced invariants, each covered by a test:
 - **Float-bounded** — a refund can never exceed vault balance (`InsufficientFloat`).
   *Mapped Test:* `contracts/refund-vault/src/test.rs` -> `test_refund_exceeding_float_fails`, `test_withdraw_exceeding_float_fails`
 - **Merchant-only** — every state-changing call requires merchant/admin auth (`Unauthorized`), with the explicit exception of `initialize` (which initializes the contract instance and does not require prior auth, see #145).
-  *Mapped Tests:* `contracts/refund-vault/src/test.rs` -> `test_refund_requires_merchant_auth`, `test_deposit_from_non_merchant_fails`, `test_pause_requires_merchant_auth`, `test_unpause_requires_merchant_auth`, `test_transfer_admin_requires_auth`, `test_cancel_admin_transfer_requires_auth`, `test_accept_admin_requires_pending_auth`; `contracts/receipt-anchor/src/test.rs` -> `test_anchor_batch_requires_merchant_auth`, `test_prune_batches_requires_admin_auth`
+  *Mapped Tests:* `contracts/refund-vault/src/test.rs` -> `test_refund_requires_merchant_auth`, `test_deposit_from_non_merchant_fails`, `test_pause_requires_merchant_auth`, `test_unpause_requires_merchant_auth`, `test_transfer_admin_requires_auth`, `test_cancel_admin_transfer_requires_auth`, `test_accept_admin_requires_pending_auth`; `contracts/receipt-anchor/src/test.rs` -> `test_anchor_batch_requires_merchant_auth`, `test_set_anchor_rate_limit_requires_admin_auth`
 - **Pausable** — operations are halted if the vault is paused (`Paused`).
   *Mapped Test:* `contracts/refund-vault/src/test.rs` -> `test_refund_when_paused_fails`, `test_deposit_when_paused_fails`, `test_withdraw_when_paused_fails`
 This design is only economical on Stellar:
@@ -124,8 +140,8 @@ Emits:
 | Event | Topics | Data |
 |---|---|---|
 | `InitializedEvent` | `("initialized_event", merchant)` | `shard_wasm_hash`, `ledger` |
-| `AnchorEvent` | `("anchor_event", shard_id, batch_id)` | `root`, `count`, `period_start`, `period_end`, `anchored_ledger` |
-| `PruneEvent` | `("prune_event", shard_id, start_batch_id)` | `end_batch_id` |
+| `Receipt` anchor action | `("receipt", "anchor", anchor_id)` | `schema_version`, `timestamp`, `root`, `shard_id`, `count`, `period_start`, `period_end`, `anchored_ledger` |
+| `Receipt` prune action | `("receipt", "prune", anchor_id)` | `schema_version`, `timestamp`, `shard_id`, `start_batch_id`, `end_batch_id` |
 | `ShardCreatedEvent` | `("shard_created_event", shard_id, shard_index)` | `shard_address`, `start_batch_id`, `end_batch_id` |
 | `RateLimitUpdatedEvent` | `("rate_limit_updated_event", previous_burst_capacity, previous_refill_interval_secs)` | `new_burst_capacity`, `new_refill_interval_secs`, `ledger` |
 | `AnchorIntervalUpdatedEvent` | `("anchor_interval_updated_event", previous_interval)` | `new_interval`, `ledger` |
@@ -166,6 +182,11 @@ Holds merchant float and executes refunds bounded by an on-chain policy.
 | `set_fee_recipient(recipient)` | Sets the address that collects the refund fee; rejects the vault's own address. Merchant auth, emits `FeeConfigUpdatedEvent`. |
 | `get_fee_bps()` | Returns the configured fee rate in basis points (read-only). |
 | `get_fee_recipient()` | Returns the configured fee recipient, if any (read-only; falls back to the merchant at claim time). |
+| `set_tier_ladder(tiers)` | Installs (or replaces) the merchant fee ladder — a strictly increasing `Vec<MerchantTier>` (`min_settled` volume → `fee_bps`), first rung at volume `0`, at most `MAX_TIERS` (16) rungs. Merchant auth, emits `MerchantTierLadderUpdated`. While a ladder is installed it is the source of truth for the fee and overrides `set_fee_bps`. |
+| `clear_tier_ladder()` | Removes the ladder and its progress, restoring the flat `set_fee_bps` rate. Merchant auth. |
+| `get_tier_ladder() -> Option<Vec<MerchantTier>>` | Returns the installed fee ladder, if any (read-only). |
+| `get_tier_state() -> Option<MerchantTierState>` | Returns the merchant's settled refund volume, active rung, and next promotion threshold (read-only). |
+| `get_effective_fee_bps() -> u32` | Returns the fee the next claim will charge: the active tier's rate when a ladder is installed, otherwise `get_fee_bps()`. |
 | `get_refund(payment_ref) -> Option<RefundRecord>` | Looks up a refund. |
 | `get_user_nonce(caller) -> u64` | Returns the caller's current replay-protection nonce (issue #122) — the `nonce` the caller's next `refund`/`claim_batch`/`process_batch` call must supply. Starts at `0`; increments on every successful claim call. |
 | `set_time_policy_contract(address)` | Wires (or clears) the stateless time-policy contract the vault delegates its window/deadline gate to. Merchant auth. |
@@ -192,6 +213,22 @@ grows, and the `is_paused` distinction (missing admin ⇒ `NotInitialized`,
 initialized ⇒ `false`) could not be expressed faithfully in one struct anyway.
 The status quo is the supported way to read config; do not decode raw ledger
 entries by storage key (see issue #195).
+
+### Merchant fee tiers
+
+A merchant can be **promoted through a fee ladder** as the vault settles refund
+volume for them: `set_tier_ladder` installs a strictly increasing list of
+`MerchantTier` rungs (`min_settled` volume → `fee_bps`), the first of which must
+start at `0` so every merchant is always on some rung. Each successful refund
+accrues its gross amount into the merchant's settled volume; crossing a rung
+promotes the merchant and emits `MerchantTierPromoted`.
+
+The fee in force for a claim is resolved once at the start of the entry point
+and shared across a batch, so a rung crossed by claim *N* applies from claim
+*N + 1* on — never retroactively within the same call. Without a ladder the flat
+[`set_fee_bps`](#refund-vault) rate applies exactly as before, and the tier
+bookkeeping costs nothing beyond one cached instance-storage read. An invalid
+ladder is rejected with `Error::InvalidTierLadder` (325).
 
 Emits:
 
@@ -309,16 +346,26 @@ deployment and configuration steps.
 
 ### `RefundPolicy` (time and VDF)
 
-Stateless policy contracts that evaluate a single claim and return `Ok(())` or
-an error — kept outside the vault so per-vault storage and upgrade surface stay
-small, and so operators can adjust claim gating for every vault at once by
-repointing the factory default.
+Policy contracts that evaluate a single claim and return `Ok(())` or an error —
+kept outside the vault so per-vault storage and upgrade surface stay small, and
+so operators can adjust claim gating for every vault at once by repointing the
+factory default. Claim evaluation is stateless; the one stateful surface is
+`VdfPolicy`'s optional randomness registry (issue #429), described below.
 
 - **`TimePolicy`** (`contracts/refund-policy-time`): rejects a claim outside
   the configured refund window or past the configured wall-clock deadline.
 - **`VdfPolicy`** (`contracts/refund-policy-vdf`): requires a valid Wesolowski
   VDF proof bound to the payment (`challenge = sha256(payment_ref)`), enforcing
-  a *computational* delay a validator cannot shorten.
+  a *computational* delay a validator cannot shorten. It also exposes a
+  **verifiable-randomness registry** (issue #429) built on the same verifier:
+  `generate_randomness(vdf_id, delay, proof)` verifies a proof against
+  `sha256(vdf_id)` and records the 256-bit seed
+  `sha256(output || vdf_id || delay)` under `DataKey::Randomness(vdf_id)`, which
+  `get_verified_randomness` / `has_randomness` / `get_randomness_record` read
+  back. Derivation is deterministic and idempotent — the first verified proof
+  wins, so a consumer cannot be re-targeted to a different seed. The seed is
+  unpredictable and unbiasable until the delay elapses, so it can back lottery
+  draws, validator selection, and tie-breaking.
 
 Both implement the same minimal interface an arbitrary custom policy can
 implement: `evaluate(params: Bytes, ctx: PolicyContext) -> Result<(), Error>`.
@@ -474,7 +521,7 @@ cargo install --locked stellar-cli
 
 ```bash
 cargo test
-cargo build --target wasm32v1-none --release    # wasm artifacts
+stellar contract build --locked               # wasm artifacts
 ```
 
 ### Deploy your own

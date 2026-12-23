@@ -5,11 +5,27 @@
 //! value (issue #98). Indexers and frontends can therefore map one code space
 //! across all contracts instead of maintaining per-contract tables.
 //!
-//! Values `4..=18` match the codes historically returned by `RefundVault`.
+//! Values `4..=18` are the block historically returned by `RefundVault`:
+//! `4..=9` and `12..=18` are occupied, while `10` and `11` were retired and
+//! stay unused. A retired value is never reused for a new variant.
 //! The codes that used to collide between the two contracts
 //! (`AlreadyInitialized`, `NotInitialized`, `Unauthorized`) keep their original
 //! values, while the `ReceiptAnchor`-only codes (`BatchNotFound`,
 //! `BatchTooLarge`) are pushed to a dedicated block so no two variants overlap.
+//!
+//! # Numeric blocks and unused values
+//!
+//! Variants are declared in ascending numeric order. Free values per block, as
+//! of this writing (a retired value is never reused):
+//!
+//! - `1..=99` (Vault and lifecycle): 10..=11, 24..=99
+//! - `100..=199` (Receipt anchor: batches and shards): 106..=199
+//! - `200..=299` (Receipt anchor: roots, proofs and rate limits): 205..=299
+//! - `300..=399` (Policy, oracle, commit-reveal, coupon, NFT and dispute features): 319, 334..=399
+//! - `400..=499` (State channels (issue #134)): 418..=499
+//! - `500` upwards (Host errors): everything above the last variant
+//!
+//! `10` and `11` were retired and stay unused.
 //!
 //! # Stability
 //!
@@ -23,15 +39,14 @@ use soroban_sdk::{contractclient, contracterror, contracttype, Address, Bytes, B
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum Error {
+    // ── Vault and lifecycle ─────────────────────────────────────────
     /// `initialize` was called after the contract was already initialized.
     AlreadyInitialized = 1,
     /// A state-changing call was made before `initialize`.
     NotInitialized = 2,
     /// The caller is not the authorized merchant/admin.
     Unauthorized = 3,
-    /// Legacy single-refund marker (pre-#99). Retained for interface
-    /// stability; the vault reports `ExceedsPayment` for over-ceiling and
-    /// legacy records since cumulative partial refunds.
+    /// Legacy single-refund marker (pre-#99); kept for interface stability.
     AlreadyRefunded = 4,
     /// The refund window (measured from the original payment) has expired.
     WindowExpired = 5,
@@ -59,25 +74,34 @@ pub enum Error {
     InvalidRatio = 18,
     /// A refund call would push cumulative refunds past the payment ceiling.
     ExceedsPayment = 19,
-    /// A guarded, external-call-making entry point was re-entered while a
-    /// prior invocation of any guarded entry point was still in progress.
+    /// A guarded entry point was re-entered while a prior invocation was still
+    /// in progress.
     ReentrancyBlocked = 20,
-    /// A refund or withdraw was attempted where the recipient is the contract's own address.
+    /// The recipient is the vault's own address.
     SelfTransfer = 21,
-    /// An attempt to change the vault's token address was made while the vault holds a non-zero token balance.
+    /// The vault holds a non-zero token balance, so its token cannot change.
     FloatNotEmpty = 22,
     /// A refund claim was submitted after the policy deadline timestamp passed.
     RefundExpired = 23,
+
+    // ── Receipt anchor: batches and shards ──────────────────────────
     /// The requested batch does not exist (or was pruned).
     BatchNotFound = 100,
     /// A batch larger than `MAX_BATCH_SIZE` was submitted.
     BatchTooLarge = 101,
-    /// A shard call returned something other than the expected value shape —
-    /// a wasm-level invocation failure or a value that failed to decode.
-    /// Distinct from `BatchNotFound`, which a shard returns deliberately.
+    /// A shard call failed or returned a value that would not decode (not a
+    /// deliberate `BatchNotFound`).
     ShardCallFailed = 102,
-    /// An attempt was made to anchor a Merkle root identical to the currently active root.
+    /// An attempt was made to anchor a Merkle root identical to the currently
+    /// active root, or to re-anchor a batch id whose stored root differs from
+    /// the submitted one (issue #995). The stored record is never overwritten.
     DuplicateRoot = 103,
+    /// Destination shard must differ from the source shard (issue #551).
+    DestinationMismatch = 104,
+    /// The batch record returned by the destination shard did not match the migrated record (issue #551).
+    RoundTripMismatch = 105,
+
+    // ── Receipt anchor: roots, proofs and rate limits ───────────────
     /// The supplied Merkle root is not in the historical ring buffer.
     RootNotFound = 200,
     /// The Merkle proof exceeds the maximum valid length (`MAX_PROOF_LEN`).
@@ -86,42 +110,33 @@ pub enum Error {
     AnchorRateLimited = 202,
     /// The supplied zero-knowledge validity proof is invalid or malformed.
     InvalidProof = 203,
-    /// A token-bucket rate-limit config was rejected: exactly one of
-    /// `burst_capacity` / `refill_interval_secs` was zero, or either exceeded
-    /// its cap (`MAX_RATE_BURST` / `MAX_RATE_REFILL_INTERVAL`). `{0, 0}`
-    /// disables rate limiting and is accepted.
+    /// Rejected rate-limit config: one of the pair is zero, or a value exceeds
+    /// its cap (`{0, 0}` disables limiting).
     InvalidRateLimitConfig = 204,
+
+    // ── Policy, oracle, commit-reveal, coupon, NFT and dispute features ───
     /// No pending policy change exists to execute.
     NoPendingPolicy = 300,
     /// The timelock period has not yet elapsed.
     TimelockNotExpired = 301,
-    /// A refund was claimed against a policy with a VDF delay configured but
-    /// no VDF proof was supplied.
+    /// A VDF delay is configured but no proof was supplied.
     VdfProofRequired = 302,
-    /// A supplied VDF proof failed verification (tampered output or witness,
-    /// a premature proof computed for a smaller delay, or a degenerate
-    /// challenge).
+    /// The supplied VDF proof failed verification.
     InvalidVdfProof = 303,
-    /// A VDF proof was supplied for a claim against a policy that has no VDF
-    /// delay configured.
+    /// A VDF proof was supplied but no VDF delay is configured.
     VdfNotConfigured = 304,
-    /// A reveal was attempted without a matching, pending commit
-    /// (commit-reveal, issue #128).
+    /// No matching pending commitment exists (commit-reveal, issue #128).
     NoCommit = 305,
-    /// A commit was submitted for a commitment hash that already has a pending
-    /// commitment (commit-reveal, issue #128).
+    /// A commitment is already pending for this hash (commit-reveal, issue #128).
     CommitAlreadyExists = 306,
-    /// The plaintext revealed does not hash to the committed value
-    /// (commit-reveal, issue #128).
+    /// The revealed plaintext does not hash to the commitment (issue #128).
     CommitMismatch = 307,
-    /// A reveal was attempted before the minimum commit-reveal ledger delay
-    /// elapsed (commit-reveal, issue #128).
+    /// The minimum commit-reveal delay has not elapsed (issue #128).
     CommitDelayNotElapsed = 308,
-    /// A reveal was attempted under a different operation than the one the
-    /// commitment was originally bound to (commit-reveal, issue #128).
+    /// The reveal is bound to a different operation than the commitment
+    /// (issue #128).
     CommitOperationMismatch = 309,
-    /// No oracle contracts are whitelisted on the vault, so the dynamic
-    /// oracle policy cannot be evaluated (fail closed).
+    /// No oracle is whitelisted, so the oracle gate fails closed.
     NoOraclesConfigured = 310,
     /// An oracle contract is already on the whitelist.
     OracleAlreadyAdded = 311,
@@ -133,11 +148,51 @@ pub enum Error {
     NoOraclePolicy = 314,
     /// A refund was rejected because the oracle policy condition was not met.
     OraclePolicyDenied = 315,
-    /// `migrate_state` was called with a target layout version that is not
-    /// greater than the current storage version (or is otherwise invalid).
+    /// The requested layout version is not a valid `migrate_state` target.
     InvalidMigrationVersion = 316,
+    /// A time/VDF policy gate is active but its policy contract was never
+    /// wired (issue #129).
+    PolicyContractsNotConfigured = 317,
+    /// A policy `params` blob does not decode to that policy's schema — the
+    /// entry was pointed at the wrong contract.
+    InvalidPolicyParams = 318,
+    /// A refund/claim was submitted before the minimum cooldown elapsed.
+    ClaimCooldownNotElapsed = 320,
+    /// A shared math helper refused a checked operation that would overflow,
+    /// truncate, or divide by zero, before any state changed (issue #396).
+    MathOverflow = 321,
+    /// The yield strategy is not on the admin-approved whitelist (issue #415).
+    StrategyNotApproved = 322,
+    /// The strategy still holds deployed principal, so it cannot be replaced
+    /// or revoked yet (issue #415).
+    StrategyHasPrincipal = 323,
+    /// The requested coupon id does not exist in persistent storage (issue #453).
+    CouponNotFound = 324,
+    /// The coupon has already been redeemed and cannot be applied again (issue #453).
+    CouponAlreadyRedeemed = 325,
+    /// No escrow record exists for the NFT contract/token id (issue #474).
+    NftEscrowNotFound = 326,
+    /// The NFT contract/token id is already escrowed in this vault
+    /// (issue #474).
+    NftAlreadyEscrowed = 327,
+    /// The vault is not the current owner of the NFT it was asked to release
+    /// (issue #474).
+    NftNotOwned = 328,
+    /// No dispute is recorded under the given id in the fallback-oracle
+    /// ledger (issue #469).
+    DisputeNotFound = 329,
+    /// A fallback-oracle dispute was already settled (issue #469).
+    DisputeClosed = 330,
+    /// A proposed merchant fee-tier ladder is malformed (empty, too long,
+    /// not starting at zero, non-increasing, or with out-of-range fees).
+    InvalidTierLadder = 331,
+    /// No randomness committed yet for the VDF round.
+    RandomnessNotFound = 332,
+    /// The candidate yield strategy contract does not expose the required
+    /// [`YieldStrategy`](https://github.com/accensa/accensa-contracts) interface.
+    InvalidStrategyInterface = 333,
 
-    // ── State channel errors (issue #134) ─────────────────────────────
+    // ── State channels (issue #134) ─────────────────────────────────
     /// The channel does not exist.
     ChannelNotFound = 400,
     /// The channel is not in the expected state for this operation.
@@ -150,24 +205,39 @@ pub enum Error {
     InvalidSignature = 404,
     /// The dispute challenge period has not yet expired.
     ChallengeActive = 405,
-    /// The dispute challenge period has expired; funds can no longer be claimed
-    /// via dispute.
+    /// The challenge period expired, so the dispute path is closed.
     ChallengeExpired = 406,
     /// The channel's escrowed balance is insufficient.
     InsufficientChannelBalance = 407,
     /// The timeout has already passed; the channel is expired.
     ChannelExpired = 408,
-    /// A policy that requires the stateless policy contracts (time/VDF) was
-    /// proposed or executed on a vault that was never wired with the contract
-    /// addresses (issue #129: the factory wires them at construction, or the
-    /// admin sets them via the setters).
-    PolicyContractsNotConfigured = 317,
-    /// A policy contract received a `params` blob that does not decode to the
-    /// policy's schema (`TimePolicyParams` / `VdfPolicyParams`). Indicates a
-    /// vault configured a policy entry against the wrong contract.
-    InvalidPolicyParams = 318,
-    /// A refund/claim was submitted before the minimum cooldown elapsed.
-    ClaimCooldownNotElapsed = 320,
+    /// A multi-asset state names a token the channel does not escrow, or omits
+    /// one it does (issue #423).
+    UnsupportedAsset = 409,
+    /// The referenced HTLC does not exist on the channel (issue #458).
+    HtlcNotFound = 410,
+    /// The HTLC is no longer pending (already resolved or refunded).
+    HtlcNotPending = 411,
+    /// The HTLC's timeout ledger has not yet passed, so it cannot be refunded.
+    HtlcNotExpired = 412,
+    /// The supplied preimage does not hash to the HTLC's hash lock.
+    InvalidPreimage = 413,
+    /// A downstream HTLC's timeout must be strictly smaller than its
+    /// upstream parent's (issue #458).
+    HtlcTimeoutOutOfOrder = 414,
+    /// The HTLC would reserve more than the channel's uncommitted escrow.
+    HtlcInsufficientEscrow = 415,
+    /// The HTLC's timeout ledger is already in the past, so it could never be
+    /// resolved before a refund (issue #458).
+    HtlcTimeoutElapsed = 416,
+    /// A late counter-proof would extend the dispute window past the cap
+    /// (issue #431). The window is bounded so a hostile party cannot stall
+    /// settlement indefinitely by resubmitting newer states.
+    DisputeExtensionLimitReached = 417,
+
+    // ── Host errors ─────────────────────────────────────────────────
+    /// Explicit Soroban Host error mapping (issue #380).
+    HostError = 500,
 }
 
 /// Parameters for the stateless **time** policy contract (issue #129).
@@ -267,3 +337,12 @@ pub struct VaultInit {
     /// Mirror of the active VDF gate's delay (read path).
     pub vdf_delay: u32,
 }
+pub mod constant_time;
+pub mod events;
+pub mod keys;
+pub mod math;
+pub mod nonce;
+pub mod reentrancy;
+pub mod storage;
+#[cfg(any(feature = "telemetry", test))]
+pub mod telemetry;

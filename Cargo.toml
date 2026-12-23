@@ -1,15 +1,22 @@
 [workspace]
 members = [
     "contracts/common",
+    "contracts/cross-chain",
     "contracts/governance",
+    "contracts/insurance",
+    "contracts/oracle",
     "contracts/multisig-account",
+    "contracts/privacy",
     "contracts/receipt-anchor",
     "contracts/receipt-shard",
+    "contracts/reputation",
     "contracts/refund-policy-time",
     "contracts/refund-policy-vdf",
     "contracts/refund-vault",
     "contracts/state-channel",
+    "contracts/stream-vault",
     "contracts/refund-vault-factory",
+    "contracts/treasury",
     "contracts/testutils",
     "contracts/upto-authorization",
 ]
@@ -34,7 +41,7 @@ repository = "https://github.com/accensa/accensa-contracts"
 edition = "2021"
 
 [workspace.dependencies]
-soroban-sdk = "27.0.6"
+soroban-sdk = "29.0.1"
 accensa-common = { path = "contracts/common" }
 
 [workspace.lints.rust]

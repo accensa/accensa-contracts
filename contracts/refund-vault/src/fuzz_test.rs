@@ -59,7 +59,7 @@ use proptest::prelude::*;
 use soroban_sdk::{
     testutils::{storage::Persistent as _, Address as _, EnvTestConfig, Ledger},
     token::{StellarAssetClient, TokenClient},
-    Address, BytesN, Env,
+    Address, Bytes, BytesN, Env,
 };
 use std::{
     format,
@@ -128,6 +128,152 @@ fn payment_ref(env: &Env, slot: u32) -> BytesN<32> {
     BytesN::from_array(env, &arr)
 }
 
+/// Reads the reentrancy lock flag that backs the flash-loan guard (the
+/// `ReentrancyGuard::acquire` at the top of `flash_loan`) from the vault's
+/// instance storage.
+fn reentrancy_lock_held(env: &Env, vault: &Address) -> bool {
+    env.as_contract(vault, || {
+        env.storage()
+            .instance()
+            .get(&accensa_common::reentrancy::ReentrancyDataKey::Lock)
+            .unwrap_or(false)
+    })
+}
+
+/// `dust_threshold` is infallible: it returns the stored
+/// `DataKey::DustThreshold`, or `DEFAULT_DUST_THRESHOLD` when the key is
+/// absent, so no `Error` variant is reachable from it.
+#[test]
+fn test_dust_threshold_returns_default_then_exact_configured_value() {
+    let (env, client, _, _) = setup(100);
+    let vault = client.address.clone();
+
+    // Fresh vault: the key is absent, so both the direct crate-internal call
+    // and the public getter fall back to the compiled default.
+    assert_eq!(crate::dust::DEFAULT_DUST_THRESHOLD, 100);
+    let direct = env.as_contract(&vault, || crate::dust::dust_threshold(&env));
+    assert_eq!(direct, crate::dust::DEFAULT_DUST_THRESHOLD);
+    assert_eq!(
+        client.get_dust_threshold(),
+        crate::dust::DEFAULT_DUST_THRESHOLD
+    );
+
+    // Configured storage is returned verbatim: no clamping, rounding, or
+    // reinterpretation, at the smallest positive boundary and a typical value.
+    let treasury = Address::generate(&env);
+    client.set_dust_config(&1, &treasury);
+    let direct = env.as_contract(&vault, || crate::dust::dust_threshold(&env));
+    assert_eq!(direct, 1);
+    assert_eq!(client.get_dust_threshold(), 1);
+
+    client.set_dust_config(&250, &treasury);
+    let direct = env.as_contract(&vault, || crate::dust::dust_threshold(&env));
+    assert_eq!(direct, 250);
+    assert_eq!(client.get_dust_threshold(), 250);
+
+    // Upper boundary: the threshold is stored and read back exactly.
+    client.set_dust_config(&i128::MAX, &treasury);
+    assert_eq!(client.get_dust_threshold(), i128::MAX);
+}
+
+/// `dust_treasury` returns an `Address` and is infallible: explicit
+/// `DataKey::DustTreasury`, else the active fee recipient, else the admin, so
+/// no `Error` variant is reachable from it.
+#[test]
+fn test_dust_treasury_falls_back_through_fee_recipient_then_honors_explicit_treasury() {
+    let (env, client, merchant, _) = setup(100);
+    let vault = client.address.clone();
+
+    // Neither dust treasury nor fee recipient set: falls back to the merchant.
+    let direct = env.as_contract(&vault, || crate::dust::dust_treasury(&env));
+    assert_eq!(direct, merchant);
+    assert_eq!(client.get_dust_treasury(), merchant);
+
+    // An explicit fee recipient becomes the fallback destination.
+    let fee_recipient = Address::generate(&env);
+    client.set_fee_recipient(&fee_recipient);
+    let direct = env.as_contract(&vault, || crate::dust::dust_treasury(&env));
+    assert_eq!(direct, fee_recipient);
+    assert_eq!(client.get_dust_treasury(), fee_recipient);
+
+    // An explicit dust treasury overrides the fee-recipient fallback...
+    let treasury = Address::generate(&env);
+    client.set_dust_config(&100, &treasury);
+    let direct = env.as_contract(&vault, || crate::dust::dust_treasury(&env));
+    assert_eq!(direct, treasury);
+    assert_eq!(client.get_dust_treasury(), treasury);
+
+    // ...and later fee-recipient changes do not move the explicit treasury.
+    let other = Address::generate(&env);
+    client.set_fee_recipient(&other);
+    assert_eq!(client.get_dust_treasury(), treasury);
+}
+
+/// The flash-loan guard is the reentrancy lock `flash_loan` takes before its
+/// first external call (`contracts/common/src/reentrancy.rs`; the old
+/// no-op `src/guard.rs::flash_loan_guard` was deleted in #849 and never
+/// entered a build). Its only reachable failure is `ReentrancyBlocked`.
+#[test]
+fn test_flash_loan_guard_blocks_reentry_and_allows_reacquisition() {
+    let (env, client, merchant, token) = setup(100);
+    let vault = client.address.clone();
+
+    // Guard semantics: the first acquire takes the lock, the nested acquire
+    // is rejected while it is held, and after release the lock is free for
+    // re-acquisition.
+    let guard_results = env.as_contract(&vault, || {
+        let first_acquire = accensa_common::reentrancy::ReentrancyGuard::acquire(&env);
+        let nested_acquire = accensa_common::reentrancy::ReentrancyGuard::acquire(&env);
+        accensa_common::reentrancy::ReentrancyGuard::release(&env);
+        let reacquire = accensa_common::reentrancy::ReentrancyGuard::acquire(&env);
+        accensa_common::reentrancy::ReentrancyGuard::release(&env);
+        (first_acquire, nested_acquire, reacquire)
+    });
+    assert_eq!(
+        guard_results,
+        (Ok(()), Err(Error::ReentrancyBlocked), Ok(()))
+    );
+    assert!(!reentrancy_lock_held(&env, &vault));
+
+    // Through the contract interface: while the lock is held, `flash_loan`
+    // fails with the guard's exact variant before any other check runs...
+    env.as_contract(&vault, || {
+        env.storage()
+            .instance()
+            .set(&accensa_common::reentrancy::ReentrancyDataKey::Lock, &true);
+    });
+    let blocked_receiver = Address::generate(&env);
+    assert_eq!(
+        client.try_flash_loan(&blocked_receiver, &1, &Bytes::new(&env)),
+        Err(Ok(Error::ReentrancyBlocked))
+    );
+    // ...without releasing its caller's lock and without moving any funds.
+    assert!(reentrancy_lock_held(&env, &vault));
+    assert_eq!(TokenClient::new(&env, &token).balance(&vault), 0);
+
+    // Normal permitted path: with the lock free, `flash_loan` acquires the
+    // guard, runs the receiver's repayment callback, forwards the premium to
+    // the fee recipient (the merchant), and releases the lock.
+    env.as_contract(&vault, || {
+        accensa_common::reentrancy::ReentrancyGuard::release(&env)
+    });
+    let amount: i128 = 1_000_000;
+    client.deposit(&merchant, &amount, &None);
+    let receiver = env.register(crate::flash_loan_tests::MockReceiver, ());
+    crate::flash_loan_tests::MockReceiverClient::new(&env, &receiver)
+        .setup(&vault, &crate::flash_loan_tests::Mode::Repay);
+    // 9 bps of 1_000_000, computed exactly: 900.
+    let fee: i128 = 900;
+    StellarAssetClient::new(&env, &token).mint(&receiver, &fee);
+
+    let charged = client.flash_loan(&receiver, &amount, &Bytes::new(&env));
+    assert_eq!(charged, fee);
+    assert!(!reentrancy_lock_held(&env, &vault));
+    let token_client = TokenClient::new(&env, &token);
+    assert_eq!(token_client.balance(&vault), amount);
+    assert_eq!(token_client.balance(&merchant), FLOAT - amount + fee);
+}
+
 /// The test's conformance oracle for the vault's observable state.
 #[derive(Clone)]
 struct Model {
@@ -185,23 +331,27 @@ impl Model {
 
             let mut expected_balance: i128 = 0;
 
-            // Deposits
+            // Deposits: simulate multiple deposit operations
             for amt in deposit_amounts {
-                if client.try_deposit(&merchant, &amt).is_ok() {
+                // If deposit succeeds, the vault balance increases by `amt`
+                if client.try_deposit(&merchant, &amt, &None).is_ok() {
                     expected_balance += amt;
                 }
+                // Assert the actual balance matches expected after each deposit
                 let actual_balance = token_client.balance(&client.address);
                 assert_eq!(actual_balance, expected_balance, "Invariant mismatch after deposit");
             }
 
-            // Refunds
+            // Refunds: simulate multiple refund operations for the deposits made
             let mut refund_nonce: u64 = 0;
             for (idx, amt) in refund_amounts.into_iter().enumerate() {
+                // Generate a unique payment reference for the refund
                 let mut ref_bytes = [0u8; 32];
                 ref_bytes[0] = (idx + 1) as u8;
                 let payment_ref = BytesN::from_array(&env, &ref_bytes);
                 let recipient = Address::generate(&env);
 
+                // Attempt to refund. If successful, expected balance decreases
                 if client
                     .try_refund(&payment_ref, &recipient, &amt, &0, &amt, &None, &refund_nonce)
                     .is_ok()
@@ -209,15 +359,18 @@ impl Model {
                     expected_balance -= amt;
                     refund_nonce += 1;
                 }
+                // Validate balance invariant after each refund
                 let actual_balance = token_client.balance(&client.address);
                 assert_eq!(actual_balance, expected_balance, "Invariant mismatch after refund");
             }
 
-            // Withdrawals
+            // Withdrawals: simulate withdrawing remaining funds
             for amt in withdraw_amounts {
+                // If withdrawal is successful, expected balance decreases
                 if client.try_withdraw(&amt, &merchant).is_ok() {
                     expected_balance -= amt;
                 }
+                // Ensure the final balance matches expected balance
                 let actual_balance = token_client.balance(&client.address);
                 assert_eq!(actual_balance, expected_balance, "Invariant mismatch after withdrawal");
             }
@@ -229,18 +382,19 @@ impl Model {
 const HEADROOM_PERCENT: u64 = 15;
 
 /// Cost baselines for `RefundVault::refund`
-/// Measured via `env.cost_estimate().budget().cpu_instruction_cost()` and `env.cost_estimate().budget().memory_bytes_cost()` on 2026-08-30.
-/// Re-baselined after the partial-refund, TTL-guard, reentrancy-guard,
-/// oracle-policy and commit-reveal additions grew the `refund` path (see
-/// `docs/RELEASING.md` re-baselining procedure; measured with the oracle
-/// policy *unset* but after the commit-reveal lookup hooked into `claim_single`).
-const REFUND_BASELINE_CPU: u64 = 704_621;
-const REFUND_BASELINE_MEM: u64 = 197_217;
+/// Measured via `env.cost_estimate().budget().cpu_instruction_cost()` and
+/// `env.cost_estimate().budget().memory_bytes_cost()` on 2026-11-18, with the
+/// oracle policy *unset* but after the commit-reveal lookup hooked into
+/// `claim_single`. Re-measured on the soroban-sdk 29 upgrade: the host charges
+/// ~16% more memory for the same refund path while CPU fell ~7%, so both
+/// numbers were refreshed rather than carrying the pre-upgrade pair.
+const REFUND_BASELINE_CPU: u64 = 651_939;
+const REFUND_BASELINE_MEM: u64 = 229_690;
 
 #[test]
 fn test_refund_resource_cost_budget() {
     let (env, client, merchant, _token) = setup(100);
-    client.deposit(&merchant, &1_000_000);
+    client.deposit(&merchant, &1_000_000, &None);
 
     let payment_ref = BytesN::from_array(&env, &[1u8; 32]);
     let recipient = Address::generate(&env);
@@ -340,7 +494,7 @@ fn execute_op(
 
     match op {
         Op::Deposit { amount } => {
-            let res = client.try_deposit(merchant, amount);
+            let res = client.try_deposit(merchant, amount, &None);
             match &res {
                 Ok(Ok(())) => {
                     if *amount <= 0 {
@@ -698,7 +852,7 @@ proptest! {
     ) {
         let (env, client, merchant, _token) = setup(100);
         // Seed a refund record so there is a TTL to extend.
-        client.deposit(&merchant, &1_000_000);
+        client.deposit(&merchant, &1_000_000, &None);
         let buyer = Address::generate(&env);
         let ref_ = payment_ref(&env, 0);
         client.refund(&ref_, &buyer, &100_000, &0, &100_000, &None, &0);
@@ -773,7 +927,7 @@ proptest! {
     ) {
         let (env, client, merchant, _token) =
             setup(100);
-        client.deposit(&merchant, &100);
+        client.deposit(&merchant, &100, &None);
 
         let payment_ref =
             BytesN::from_array(&env, &[0u8; 32]);
@@ -811,7 +965,7 @@ proptest! {
     ) {
         let (_, client, merchant, _) = setup(100);
         let res = client.try_deposit(
-            &merchant, &amount,
+            &merchant, &amount, &None,
         );
 
         if amount <= 0 {
@@ -867,7 +1021,7 @@ proptest! {
                     if token_client.balance(&merchant)
                         >= amount
                         && client
-                            .try_deposit(&merchant, &amount)
+                            .try_deposit(&merchant, &amount, &None)
                             .is_ok()
                     {
                         total_deposits += amount;
@@ -956,19 +1110,19 @@ fn test_regression_deposit_extreme_amounts() {
     let token_client = TokenClient::new(&env, &token);
 
     assert_eq!(
-        client.try_deposit(&merchant, &-1),
+        client.try_deposit(&merchant, &-1, &None),
         Err(Ok(Error::InvalidAmount))
     );
     assert_eq!(
-        client.try_deposit(&merchant, &0),
+        client.try_deposit(&merchant, &0, &None),
         Err(Ok(Error::InvalidAmount))
     );
 
-    client.deposit(&merchant, &5_000_000);
+    client.deposit(&merchant, &5_000_000, &None);
     assert_eq!(token_client.balance(&client.address), 5_000_000);
 
     // Beyond the merchant's remaining balance: the SAC transfer aborts.
-    assert!(client.try_deposit(&merchant, &6_000_000).is_err());
+    assert!(client.try_deposit(&merchant, &6_000_000, &None).is_err());
     assert_eq!(token_client.balance(&client.address), 5_000_000);
 }
 
@@ -977,8 +1131,8 @@ fn test_regression_float_accounts_across_full_cycle() {
     let (env, client, merchant, token) = setup(100);
     let token_client = TokenClient::new(&env, &token);
 
-    client.deposit(&merchant, &1_000_000);
-    client.deposit(&merchant, &2_000_000);
+    client.deposit(&merchant, &1_000_000, &None);
+    client.deposit(&merchant, &2_000_000, &None);
     assert_eq!(token_client.balance(&client.address), 3_000_000);
 
     let ref_a = payment_ref(&env, 0);
@@ -1003,10 +1157,13 @@ fn test_regression_pause_blocks_and_preserves_state() {
     let (env, client, merchant, token) = setup(100);
     let token_client = TokenClient::new(&env, &token);
 
-    client.deposit(&merchant, &1_000_000);
+    client.deposit(&merchant, &1_000_000, &None);
     client.pause();
 
-    assert_eq!(client.try_deposit(&merchant, &100), Err(Ok(Error::Paused)));
+    assert_eq!(
+        client.try_deposit(&merchant, &100, &None),
+        Err(Ok(Error::Paused))
+    );
     assert_eq!(client.try_withdraw(&100, &merchant), Err(Ok(Error::Paused)));
 
     let buyer = Address::generate(&env);

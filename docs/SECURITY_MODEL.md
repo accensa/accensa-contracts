@@ -8,23 +8,29 @@ This document outlines the threat model, trust assumptions, and attack mitigatio
 
 ## Trust Assumptions
 
-### 0. Immutability of Deployed Contracts
-
-Both `ReceiptAnchor` and `RefundVault` are **immutable**: they contain no upgrade
-entry point and no call to `update_current_contract_wasm`. This is a deliberate
-security property, not an omission — see
-[ADR 003](ADR-003-upgradeability.md).
+### 0. Immutability and Upgradeability Posture
+ 
+While `ReceiptAnchor` is **immutable** (containing no upgrade entry point and no
+call to `update_current_contract_wasm`), `RefundVault` is **admin-upgradeable**
+via a deliberate two-phase migration and upgrade flow (`migrate_state` and
+`upgrade_wasm`, calling `env.deployer().update_current_contract_wasm`). This
+differentiated posture is documented in [ADR 003](ADR-003-upgradeability.md) and
+[REFUND_VAULT_MIGRATION.md](REFUND_VAULT_MIGRATION.md).
 
 Consequences for the threat model:
-- **No admin — including the operator — can change contract behaviour after
-deployment.** A merchant can withdraw float, pause/unpause, and (via the two-step
-transfer) hand over admin, but cannot install new rules or alter the refund policy
-or anchoring behaviour.
-- **A compromised admin key cannot rewrite wasm.** Its blast radius is bounded by
-the authorisation surface the contract already encodes (drain float, pause, refund
-within policy).
-- **Bugs are permanent at a deployed address.** The response to a logic defect is
-withdraw-and-redeploy per the migration runbook in ADR 003, not an in-place patch.
+- **ReceiptAnchor cannot be altered post-deployment.** Anchored Merkle roots and
+  historic payment attestations are permanently anchored; a logic defect or
+  interface change requires deploying a new anchor instance.
+- **RefundVault logic can be upgraded only by the authenticated Admin.** Both
+  `migrate_state` and `upgrade_wasm` strictly require `admin.require_auth()`. A
+  compromised admin key can authorize a WASM upgrade in addition to standard admin
+  powers (withdrawing float, pausing, configuring policy/windows/yield). This
+  amplifies the critical importance of admin key custody, multisig administration,
+  and cold storage governance (see §1).
+- **In-place state migrations on RefundVault must preserve integrity.** Upgrades
+  must adhere to the two-phase runbook in `docs/REFUND_VAULT_MIGRATION.md`: pause
+  activity, call `migrate_state` to monotonically advance storage versioning and
+  validate invariants, execute `upgrade_wasm`, and verify balances before unpausing.
 
 ### 1. The Admin (Merchant)
 The admin is assumed to be a trusted entity in the context of configuring the contract. They are responsible for:
@@ -39,7 +45,7 @@ If the admin's private key is compromised, the attacker could drain the vault's 
 store a single `Address` as `Admin` and put no constraint on what it is, so a
 `RefundVault` or `ReceiptAnchor` initialised with a multisig contract account as
 its merchant already requires that account's threshold of signers for `pause`,
-`unpause`, `set_refund_window`, `refund`, `withdraw`, `anchor_batch` and
+`unpause`, `propose_policy`, `execute_policy`, `refund`, `withdraw`, `anchor_batch` and
 `prune_batches` — with no threshold logic in this repository. This is covered by
 tests in `contracts/refund-vault/tests/multisig_admin_vault.rs` and
 `contracts/receipt-anchor/tests/multisig_admin_anchor.rs` (see
@@ -114,7 +120,77 @@ The `OraclePolicy` (feed, threshold, staleness bound, comparison direction)
 is merchant-configured and can be cleared at any time to restore purely
 window-based refunds.
 
+### 7. Multisig Timelock & Governance Delays
+
+When a `RefundVault` or `ReceiptAnchor` uses a `MultisigAccount` contract as its
+admin, the multisig enforces the threshold at authorization time. The
+`multisig-account` crate also provides a delayed-execution queue for high-risk
+administrative operations (`contracts/multisig-account/src/timelock.rs`):
+
+- **Queue lifecycle.** `queue_transaction` assigns a monotonically increasing
+  queue id, records the call hash, the required approval count, the designated
+  guardian, and an `execution_ledger` set to the current ledger plus the
+  requested delay. The transaction stays queued until it is executed or
+  cancelled.
+- **48-hour delay bound.** `DEFAULT_TIMELOCK_DELAY` is `34_560` ledgers, about
+  48 hours at 5 seconds per ledger. Execution before `execution_ledger` fails
+  with `Error::TimelockNotExpired`. Callers choose the delay when queueing, so
+  a shorter delay is possible only for an explicitly configured low-risk
+  operation; production high-risk operations must queue with the default
+  delay.
+- **Approval threshold and expiry.** Only registered signers may approve a
+  queued transaction (`Error::UnknownSigner` otherwise), and each signer can
+  approve once while its approval is fresh (`Error::AlreadyVoted`). An approval
+  is stamped with `created_at` and counts only for 14 days
+  (`ttl::APPROVAL_TTL_SECONDS`). Stale approvals are pruned before the quorum
+  check; a shortfall caused by pruning returns `Error::StaleSignature`.
+  Execution requires a paused check to pass and `approval_count >=
+  required_approvals`, then clears all approval records and removes the queue
+  entry so approvals cannot outlive the transaction.
+- **Guardian cancellation authority.** Each queued transaction names a
+  guardian in `QueuedTransaction::guardian`. `cancel_queued_transaction`
+  accepts the guardian or any registered signer, but only before
+  `execution_ledger`; once the delay has elapsed cancellation is refused with
+  `Error::TimelockNotExpired`. Cancellation clears the approval records and
+  removes the queue entry, so a cancelled action cannot be revived.
+- **Security guardian pause.** Separately, `set_guardian` designates a pause
+  guardian (stored under `DataKey::PauseGuardian`). The guardian can call
+  `pause`/`unpause` without a signer quorum, but cannot appoint its own
+  successor: changing or clearing the guardian requires the account's own
+  threshold authorization. While paused, `__check_auth` rejects every
+  authorization except the account's own `pause`, `unpause`, `set_guardian`,
+  and `rotate_signers_and_threshold` calls.
+- **Trust assumptions and limits.** The timelock queue is an in-crate module
+  (`pub mod timelock`), not a standalone contract entry point; integration
+  code must call it from a contract context. The guardian is trusted to cancel
+  malicious actions during the delay and is a single point of availability for
+  emergency pause, so custody should be separated from individual signers. A
+  compromised signer can still approve a queued action, but cannot execute it
+  alone unless it meets `required_approvals`, and the guardian or any honest
+  signer can cancel during the delay. The delay is measured in ledger sequence
+  numbers, so ledger-time assumptions match the network's ~5s close time.
+
+See [`MULTISIG_SECURITY.md`](MULTISIG_SECURITY.md) for the full queue
+lifecycle, delay bounds, guardian roles, threat mitigations, and emergency
+response runbooks.
+
 ## Attack Vectors and Mitigations
+
+### Compromised Multisig Signers and Rogue Admin Proposals
+- **Threat:** One or more signers of a `MultisigAccount` admin are compromised,
+  or a signer proposes a high-risk admin call (signer rotation, threshold
+  decrease, code upgrade, admin change) intended to drain or take over a
+  governed contract.
+- **Mitigation:** App-contract calls still require the multisig threshold, so
+  fewer than `threshold` compromised signers cannot authorize outbound calls
+  directly. High-risk operations route through the timelock queue with the
+  48-hour `DEFAULT_TIMELOCK_DELAY`, giving honest signers and the designated
+  guardian a full window to observe the queued call hash, reject it, and cancel
+  it before `execution_ledger`. Approvals older than 14 days are pruned, so a
+  partially assembled quorum cannot be finished indefinitely later. The
+  emergency pause blocks all outbound authorizations while leaving recovery
+  controls (`pause`, `unpause`, `set_guardian`, `rotate_signers_and_threshold`)
+  available. See [`MULTISIG_SECURITY.md`](MULTISIG_SECURITY.md).
 
 ### Replay Attacks
 - **Threat:** An attacker attempts to submit the same refund request repeatedly to drain the vault.
@@ -212,17 +288,19 @@ window-based refunds.
   `contracts/refund-vault/src/vdf.rs` stays unknown — anyone who factors `N`
   can compute `x^(2^T) mod N` in `O(log T)` steps via `phi(N)`. The constant
   shipped in this release was generated for the source release with its prime
-  factors discarded after generation; because the contracts are immutable,
-  rotating the modulus requires a new deployment (ADR 003). A production
+  factors discarded after generation; rotating the modulus requires either a
+  WASM upgrade via `upgrade_wasm` on `RefundVault` (per ADR 003 and
+  `docs/REFUND_VAULT_MIGRATION.md`) or a new deployment. A production
   deployment should replace `MODULUS` with one from a trusted-setup ceremony
   (ideally ≥2048 bits, which would require a larger big-int implementation
   than the SDK's 256-bit host integers — the 1024-bit arithmetic here is pure
   WASM). Treat the shipped modulus as a testnet-grade placeholder, not a
   mainnet parameter.
 
-### Zero Window Misconfiguration
-- **Threat:** A merchant accidentally or intentionally sets a refund window of `0`, implicitly attempting to create an 'unlimited' refund window.
-- **Mitigation:** Unlimited refund windows are deemed illegitimate to eliminate silent misconfigurations and unsafe defaults. Both `initialize` and `set_refund_window` explicitly reject any window value of `0` (or below `MIN_REFUND_WINDOW`) with an `InvalidWindow` error.
+### Zero Window Semantics (Unbounded Window)
+- **Design & Posture:** Setting a refund window of `0` in `initialize` (or via timelocked `propose_policy` / `execute_policy`) is permitted by design and explicitly represents an **unbounded window** (no time limit on refund claims). The contract does not reject `window == 0`.
+- **TTL Guard Handling:** When `window == 0`, `claim_single` bypasses the time-window expiration check, and `refund_record_ttl_extend_to` (in `contracts/refund-vault/src/lib.rs`) extends the `RefundV2` persistent entry to the network's `max_ttl()`. This prevents the anti-replay tombstone of an unbounded policy from expiring prematurely while claims remain valid.
+- **Verification:** Proven by unit tests `test_zero_window_disables_expiry` and `test_zero_window_extends_guard_to_max_ttl` in `contracts/refund-vault/src/test.rs`. The getter `get_refund_window` returns `0` when no time limit is imposed.
 
 ### Float Draining (Negative/Zero Amounts)
 - **Threat:** An attacker tries to refund a negative amount to cause an underflow or steal funds.
@@ -267,5 +345,5 @@ For Classic Stellar assets wrapped in a Stellar Asset Contract (like USDC), the 
 ## Vulnerability Reporting
 
 If you discover a vulnerability that breaks any of the security properties or
-nitigations described in this document, please follow our private disclosure
+mitigations described in this document, please follow our private disclosure
 guidelines in [SECURITY.md](../SECURITY.md).

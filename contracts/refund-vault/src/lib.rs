@@ -1,11 +1,13 @@
 #![no_std]
 
 use accensa_common::{
+    math::{add_amounts, div_amounts, mul_amounts, mul_ratio, sub_amounts},
+    storage::extend_instance_ttl,
     Error, PolicyContext, RefundPolicyClient, TimePolicyParams, VaultInit, VdfPolicyParams,
 };
 use soroban_sdk::{
-    contract, contractclient, contractevent, contractimpl, contractmeta, contracttype, token,
-    xdr::ToXdr, Address, Bytes, BytesN, Env, Symbol, Vec,
+    contract, contractevent, contractimpl, contractmeta, contracttype, token, xdr::ToXdr, Address,
+    Bytes, BytesN, ContractExecutable, Env, String, Symbol, Vec,
 };
 
 contractmeta!(key = "name", val = "RefundVault");
@@ -17,14 +19,27 @@ contractmeta!(
 contractmeta!(key = "commit", val = env!("GIT_SHA"));
 
 contractmeta!(key = "commit_dirty", val = env!("GIT_DIRTY"));
+contractmeta!(
+    key = "rsrvmeta",
+    val = r#"{"repository":"https://github.com/accensa/accensa-contracts","description":"Policy-bounded merchant refund vault for x402 on Stellar"}"#
+);
 
+/// Parameters for a single refund item processed in a batch via [`RefundVault::process_batch`].
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RefundParam {
+    /// Unique reference identifying the payment; refunds are recorded under
+    /// this key. Mirrors the `payment_ref` argument of [`RefundVault::refund`].
     pub payment_ref: BytesN<32>,
+    /// Address that receives the refund.
     pub recipient: Address,
+    /// Amount to refund in this call (before any configured fee is deducted).
     pub amount: i128,
+    /// Ledger at which the original payment occurred (window is measured from
+    /// here, never from a partial). Supplied fresh on every call.
     pub paid_at_ledger: u32,
+    /// The original payment amount — the hard ceiling on cumulative refunds —
+    /// supplied fresh on every call.
     pub payment_amount: i128,
     /// Wesolowski VDF proof, required when the policy carries a VDF delay
     /// (issue #138). The 256 bytes are the 128-byte big-endian output
@@ -33,6 +48,12 @@ pub struct RefundParam {
     pub vdf_proof: Option<BytesN<256>>,
 }
 
+// soroban-sdk 29 removed `contracttype(export = false)`: the contract spec now
+// includes only types reachable from the contract boundary. These keys are
+// internal (no entry point takes or returns one), so they stay out of the spec
+// without an attribute. The live layout is documented in
+// `docs/storage-audit.md`.
+/// Storage keys for the vault's instance, temporary, and persistent state.
 #[contracttype]
 pub enum DataKey {
     Admin,
@@ -134,8 +155,41 @@ pub enum DataKey {
     /// Global last claim wall-clock timestamp (Unix seconds). Used when a
     /// global cooldown is configured.
     LastClaim,
+    /// Residual refund balance strictly below which a closed escrow's
+    /// remainder counts as dust (issue #427). Defaults to
+    /// [`dust::DEFAULT_DUST_THRESHOLD`].
+    DustThreshold,
+    /// Treasury receiving swept dust (issue #427). Falls back to the fee
+    /// recipient when unset.
+    DustTreasury,
+    /// Escrow record for an NFT held by the vault (issue #474). Keyed by the
+    /// exact `(nft_contract, token_id)` pair so the released asset is always
+    /// the deposited one; the value is the escrow's parties
+    /// ([`nft_escrow::NftEscrowRecord`]).
+    NftEscrow(Address, u128),
+    /// Whitelist flag for a yield strategy (issue #415). Only approved
+    /// strategies can be registered or receive deployments. Persistent.
+    ApprovedStrategy(Address),
+    /// Destination of harvested yield — the protocol treasury or a merchant
+    /// rebate pool (issue #415). Falls back to the merchant when unset.
+    /// Persistent.
+    YieldRecipient,
+    /// On-chain discount coupon NFT record (issue #453). Keyed by the
+    /// merchant-assigned coupon id (u64). Persistent: survives across ledger
+    /// epochs because a coupon may be redeemed long after it is minted.
+    Coupon(u64),
+    /// The merchant's fee ladder: a strictly increasing `Vec<MerchantTier>`.
+    /// Instance storage. Absent until the merchant installs one, in which case
+    /// the flat [`DataKey::FeeBps`] rate applies unchanged.
+    TierLadder,
+    /// The merchant's cached position on the fee ladder. Instance storage;
+    /// mirrors the active rung's fee and the next promotion threshold so the
+    /// claim hot path reads one small value instead of decoding the whole
+    /// ladder on every claim. See `tiers`.
+    TierState,
 }
 
+/// Persistent record tracking cumulative refund history and metadata for a payment reference.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RefundRecord {
@@ -205,13 +259,28 @@ pub struct RefundClaim {
     pub vdf_proof: Option<BytesN<256>>,
 }
 
+/// Snapshot of the vault's yield strategy configuration and deployment metrics.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct YieldInfo {
+    /// Principal currently deployed to the active yield strategy. Maintained
+    /// by the strategy module's deploy and recall paths and read by the
+    /// per-deployment bounds checks.
     pub deployed_principal: i128,
+    /// Cumulative yield withdrawn from the strategy and left in the vault,
+    /// accumulated by [`RefundVault::harvest_yield`].
     pub harvested_yield: i128,
+    /// Address of the active yield strategy contract, set by
+    /// [`RefundVault::set_yield_strategy`]; `None` while no strategy is
+    /// configured.
     pub strategy: Option<Address>,
+    /// Minimum fraction of total vault value that must stay liquid, in basis
+    /// points (2000 = 20%). Set by [`RefundVault::set_reserve_ratio`] and
+    /// enforced by the deploy path.
     pub reserve_ratio: u32,
+    /// Maximum fraction of total vault value that may be deployed to yield,
+    /// in basis points (8000 = 80%). Set by
+    /// [`RefundVault::set_max_deploy_ratio`] and enforced by the deploy path.
     pub max_deploy_ratio: u32,
 }
 
@@ -275,6 +344,7 @@ pub struct FeeConfigUpdatedEvent {
     pub fee_recipient: Address,
 }
 
+/// Emitted when funds are deposited into the vault float via [`RefundVault::deposit`].
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DepositEvent {
@@ -307,6 +377,7 @@ pub struct UnpauseEvent {
     pub ledger: u32,
 }
 
+/// Emitted when funds are withdrawn from the vault float via [`RefundVault::withdraw`].
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WithdrawEvent {
@@ -317,6 +388,7 @@ pub struct WithdrawEvent {
     pub nonce: u64,
 }
 
+/// Emitted when the admin initiates a two-step admin transfer via [`RefundVault::transfer_admin`].
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AdminTransferInitiatedEvent {
@@ -326,6 +398,7 @@ pub struct AdminTransferInitiatedEvent {
     pub to: Address,
 }
 
+/// Emitted when the pending admin accepts the role transfer via [`RefundVault::accept_admin`].
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AdminTransferAcceptedEvent {
@@ -347,6 +420,7 @@ pub struct YieldDeployedEvent {
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
+/// Event emitted when principal is withdrawn from a yield strategy.
 pub struct YieldWithdrawnEvent {
     #[topic]
     pub strategy: Address,
@@ -358,6 +432,7 @@ pub struct YieldWithdrawnEvent {
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
+/// Event emitted when yield is harvested from a strategy.
 pub struct YieldHarvestedEvent {
     pub amount: i128,
     /// Monotonic nonce at the time of this operation (issue #136).
@@ -366,6 +441,7 @@ pub struct YieldHarvestedEvent {
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
+/// Event emitted when a new refund policy is proposed.
 pub struct PolicyProposedEvent {
     #[topic]
     pub window: u32,
@@ -376,6 +452,7 @@ pub struct PolicyProposedEvent {
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
+/// Event emitted when a proposed refund policy is executed.
 pub struct PolicyExecutedEvent {
     #[topic]
     pub window: u32,
@@ -441,36 +518,39 @@ pub struct CommitRevealedEvent {
     pub ledger: u32,
 }
 
-pub mod oracle;
-
-/// Interface for external yield-generating strategies (e.g., Soroban lending protocols).
-///
-/// Any contract that implements these methods can be registered as the vault's yield
-/// strategy. The vault calls these to deploy idle funds and harvest accrued yield.
-/// The trait is annotated `#[contractclient(name = "YieldStrategyClient")]` (not
-/// `#[contractimpl]`, which only accepts `impl` blocks) so its client is
-/// generated from the interface.
-#[contractclient(name = "YieldStrategyClient")]
-pub trait YieldStrategy {
-    /// Deploy `amount` tokens into the strategy. The vault transfers tokens to the
-    /// strategy contract before calling this.
-    fn deposit(env: Env, amount: i128) -> Result<(), Error>;
-
-    /// Withdraw `principal` worth of tokens plus any proportional accrued yield.
-    /// Returns `(principal_returned, yield_returned)`. The strategy transfers tokens
-    /// back to the vault before returning.
-    fn withdraw(env: Env, principal: i128) -> Result<(i128, i128), Error>;
-
-    /// Harvest all accrued yield without touching deployed principal.
-    /// Returns the yield amount. The strategy transfers yield tokens to the vault.
-    fn harvest(env: Env) -> Result<i128, Error>;
-
-    /// Read-only: total tokens held by this strategy (principal + accrued yield).
-    fn total_balance(env: Env) -> i128;
-
-    /// Read-only: accrued yield only (total_balance - total principal deployed).
-    fn accrued_yield(env: Env) -> i128;
+/// Emitted when a discount coupon NFT is applied to a deposit (issue #453).
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CouponAppliedEvent {
+    #[topic]
+    /// Id of the coupon NFT applied, as passed to [`RefundVault::deposit`].
+    pub coupon_id: u64,
+    #[topic]
+    /// Depositor who applied the coupon; must own `coupon_id`.
+    pub holder: Address,
+    /// Deposit amount before the discount, as passed to
+    /// [`RefundVault::deposit`].
+    pub original_amount: i128,
+    /// Amount actually transferred after the discount is subtracted;
+    /// computed by `coupons::apply_coupon`.
+    pub effective_amount: i128,
+    /// Coupon discount in basis points (100 = 1%), copied from the coupon
+    /// record.
+    pub discount_bps: u32,
 }
+
+pub mod coupons;
+pub mod dust;
+pub mod flash_loan;
+pub mod nft_escrow;
+pub mod oracle;
+pub mod permit;
+pub mod settlement;
+
+pub mod strategy;
+pub use strategy::{YieldStrategy, YieldStrategyClient};
+
+pub mod tiers;
 
 /// Approximately 30 days of ledgers, assuming ~5 seconds per ledger.
 /// 60 * 60 * 24 * 30 / 5 = 518,400.
@@ -507,32 +587,6 @@ const MAX_BATCH_SIZE: u32 = 100;
 /// call — into the same entry point or a different one — observes the flag
 /// set and is rejected with [`Error::ReentrancyBlocked`] instead of racing
 /// ahead of the pending state update.
-///
-/// Because a `Result::Err` returned from a contract entry point rolls back
-/// every storage write that invocation made (including the flag itself),
-/// callers do not need to clear the flag on error paths — only the success
-/// path needs an explicit `release_reentrancy_lock` call.
-fn acquire_reentrancy_lock(env: &Env) -> Result<(), Error> {
-    let locked: bool = env
-        .storage()
-        .instance()
-        .get(&DataKey::ReentrancyLock)
-        .unwrap_or(false);
-    if locked {
-        return Err(Error::ReentrancyBlocked);
-    }
-    env.storage()
-        .instance()
-        .set(&DataKey::ReentrancyLock, &true);
-    Ok(())
-}
-
-fn release_reentrancy_lock(env: &Env) {
-    env.storage()
-        .instance()
-        .set(&DataKey::ReentrancyLock, &false);
-}
-
 /// Increment the monotonic nonce and return its *previous* value (issue #136).
 fn increment_nonce(env: &Env) -> u64 {
     let current: u64 = env.storage().instance().get(&DataKey::Nonce).unwrap_or(0);
@@ -540,6 +594,24 @@ fn increment_nonce(env: &Env) -> u64 {
         .instance()
         .set(&DataKey::Nonce, &(current + 1));
     current
+}
+
+/// The emergency-stop guard (issue #446), read from the flag `pause` and
+/// `unpause` own. Every mutating entry point refuses while it is set, so the
+/// read lives here once instead of as a copy per call site (issue #969): a
+/// change to the stop semantics — or to the error it reports — now reaches all
+/// of them at once, and `tests/paused_guard_parity.rs` pins that each still
+/// fires before its own argument, auth and nonce checks.
+fn ensure_not_paused(env: &Env) -> Result<(), Error> {
+    if env
+        .storage()
+        .instance()
+        .get(&DataKey::IsPaused)
+        .unwrap_or(false)
+    {
+        return Err(Error::Paused);
+    }
+    Ok(())
 }
 
 /// The caller's current replay-protection nonce (issue #122), defaulting to
@@ -559,13 +631,12 @@ fn current_user_nonce(env: &Env, caller: &Address) -> u64 {
 /// one — reverts with `Error::StaleState`, mirroring the state-channel's
 /// nonce-replay semantics.
 fn check_and_bump_user_nonce(env: &Env, caller: &Address, provided: u64) -> Result<(), Error> {
-    let expected = current_user_nonce(env, caller);
+    let key = DataKey::UserNonce(caller.clone());
+    let expected: u64 = env.storage().persistent().get(&key).unwrap_or(0);
     if provided != expected {
         return Err(Error::StaleState);
     }
-    env.storage()
-        .persistent()
-        .set(&DataKey::UserNonce(caller.clone()), &(expected + 1));
+    env.storage().persistent().set(&key, &(expected + 1));
     Ok(())
 }
 
@@ -623,6 +694,34 @@ fn persist_yield_ttl(env: &Env, key: &DataKey) {
         .extend_ttl(key, TTL_EXTEND, TTL_EXTEND);
 }
 
+/// Whether a reserve floor and a deployment ceiling can both be honoured
+/// (issue #965).
+///
+/// `reserve_ratio` is the share of total value that must stay liquid and
+/// `max_deploy_ratio` the share that may leave. A pair summing past 10,000 bp
+/// therefore promises more deployment than the reserve permits: with 8,000 and
+/// 5,000 the deploy path's reserve floor caps output at 20 % and the 50 %
+/// ceiling can never bind, so the merchant's stated limit is silently
+/// unreachable. Rejecting the pair where it is configured turns that into a
+/// configuration error.
+///
+/// Each side is `Option`al because a key that has never been set has no stored
+/// value to conflict with — only the defaults `deploy_to_yield` applies when it
+/// reads them (a zero reserve and a full 10,000 bp ceiling), and treating those
+/// as configured would make the first `set_reserve_ratio` on a fresh vault
+/// impossible. So only the second of the two calls can be rejected, which is
+/// the same asymmetry the setters already have.
+fn ratios_compatible(reserve: Option<u32>, max_deploy: Option<u32>) -> Result<(), Error> {
+    if let (Some(reserve), Some(max_deploy)) = (reserve, max_deploy) {
+        // Both operands are already range-checked to `<= 10_000` by the caller,
+        // so the sum cannot overflow a `u32`.
+        if reserve + max_deploy > 10_000 {
+            return Err(Error::InvalidRatio);
+        }
+    }
+    Ok(())
+}
+
 /// Refund fee in raw token units: `ceil(amount * fee_bps / 10_000)`.
 ///
 /// Rounding **always rounds up**, so a remainder smaller than one smallest
@@ -637,23 +736,39 @@ fn persist_yield_ttl(env: &Env, key: &DataKey) {
 fn refund_fee(amount: i128, fee_bps: u32) -> i128 {
     let q = amount / 10_000;
     let r = amount % 10_000;
-    q * fee_bps as i128 + (r * fee_bps as i128 + 9_999) / 10_000
+    // `refund_fee` returns a plain `i128`, so the failure arm is the stated
+    // precondition `fee_bps <= 10_000` — enforced by `set_fee_bps` and by the
+    // constant `FLASH_LOAN_FEE_BPS` — plus the callers' `amount > 0`. Under it
+    // both decomposition terms are provably in range: `q * fee_bps <=
+    // q * 10_000 <= amount` and `|r * fee_bps| <= 9_999 * 10_000`. Every step
+    // is checked rather than relying on the release profile's overflow trap
+    // (issue #717); the `.expect` arms state the invariant instead of clamping.
+    let whole = mul_amounts(q, fee_bps as i128)
+        .expect("fee_bps <= 10_000, so q * fee_bps <= q * 10_000 <= amount");
+    let fractional = add_amounts(
+        mul_amounts(r, fee_bps as i128)
+            .expect("r is within -9_999..=9_999 and fee_bps <= 10_000, so the product fits"),
+        9_999,
+    )
+    .expect("r * fee_bps <= 99_990_000, so adding 9_999 cannot overflow");
+    let rounded =
+        div_amounts(fractional, 10_000).expect("the denominator is the non-zero constant 10_000");
+    add_amounts(whole, rounded).expect("whole + rounded is at most |amount| plus one unit")
 }
 
 /// The address that receives refund fees: the explicitly-configured fee
 /// recipient when one has been set, otherwise the merchant (admin). Fees thus
 /// always have a deterministic destination and can never silently vanish into
 /// an unconfigured "dead" address.
-fn active_fee_recipient(env: &Env) -> Address {
-    env.storage()
-        .instance()
-        .get(&DataKey::FeeRecipient)
-        .unwrap_or_else(|| {
-            env.storage()
-                .instance()
-                .get(&DataKey::Admin)
-                .expect("refund requires an initialized admin")
-        })
+fn active_fee_recipient(env: &Env) -> Result<Address, Error> {
+    if let Some(r) = env.storage().instance().get(&DataKey::FeeRecipient) {
+        Ok(r)
+    } else {
+        env.storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(Error::NotInitialized)
+    }
 }
 
 /// Cached policy-level state that is constant for the duration of a
@@ -671,6 +786,10 @@ struct PolicyCache {
     vdf_policy_contract: Option<Address>,
     token_addr: Address,
     fee_bps: u32,
+    /// Whether a merchant fee ladder is installed. When `false` the claim path
+    /// skips tier bookkeeping entirely, so a vault with no ladder pays nothing
+    /// per claim for the tier feature.
+    tiers_active: bool,
 }
 
 /// Read all policy-level instance-storage keys once and return a
@@ -681,13 +800,36 @@ struct PolicyCache {
 /// The policy-contract addresses are cached as `Option`s and unwrapped at
 /// their use sites, so `PolicyContractsNotConfigured` is still raised only
 /// when the corresponding gate is actually active.
-fn read_policy_cache(env: &Env) -> PolicyCache {
-    PolicyCache {
-        refund_window: env
-            .storage()
-            .instance()
-            .get(&DataKey::RefundWindow)
-            .unwrap(),
+fn read_policy_cache(env: &Env) -> Result<PolicyCache, Error> {
+    // Resolve the merchant fee ladder once. The effective fee and the
+    // "is a ladder installed?" flag come from the same tier-state read, so a
+    // vault without tiers pays one instance load per entry point — and nothing
+    // per claim, since `claim_single` skips tier bookkeeping when there is no
+    // ladder. With no ladder the flat `FeeBps` config applies, exactly as
+    // before. Sharing the resolved fee across a batch also makes promotion
+    // deterministic within a call: a rung crossed by claim N takes effect from
+    // claim N+1 on.
+    let tier_state = tiers::state(env);
+    let fee_bps = match &tier_state {
+        Some(state) => state.fee_bps,
+        None => env.storage().instance().get(&DataKey::FeeBps).unwrap_or(0),
+    };
+    let tiers_active = tier_state.is_some();
+
+    let refund_window = env
+        .storage()
+        .instance()
+        .get(&DataKey::RefundWindow)
+        .ok_or(Error::NotInitialized)?;
+
+    let token_addr = env
+        .storage()
+        .instance()
+        .get(&DataKey::Token)
+        .ok_or(Error::NotInitialized)?;
+
+    Ok(PolicyCache {
+        refund_window,
         refund_deadline: env
             .storage()
             .instance()
@@ -701,9 +843,10 @@ fn read_policy_cache(env: &Env) -> PolicyCache {
             .get(&DataKey::VdfDelay)
             .unwrap_or(0),
         vdf_policy_contract: env.storage().instance().get(&DataKey::VdfPolicyContract),
-        token_addr: env.storage().instance().get(&DataKey::Token).unwrap(),
-        fee_bps: env.storage().instance().get(&DataKey::FeeBps).unwrap_or(0),
-    }
+        token_addr,
+        fee_bps,
+        tiers_active,
+    })
 }
 
 /// Shared single-claim logic used by [`RefundVault::refund`],
@@ -843,27 +986,17 @@ fn claim_single(env: &Env, cache: &PolicyCache, claim: &RefundClaim) -> Result<(
     }
 
     // Ceiling check: cumulative refunds must not exceed the original amount.
-    // The ceiling is read from the (re)stored record, freshly minted on the
-    // first partial for this payment.
-    let existing: Option<RefundRecord> = env
-        .storage()
-        .persistent()
-        .get(&DataKey::RefundV2(claim.payment_ref.clone()));
-    let (previous_refunded, record_ceiling) = match existing {
-        Some(rec) => (rec.amount_refunded, rec.payment_amount),
-        None => (0i128, claim.payment_amount),
-    };
-
-    if previous_refunded.checked_add(claim.amount).is_none()
-        || record_ceiling <= 0
-        || previous_refunded + claim.amount > record_ceiling
-    {
-        return Err(Error::ExceedsPayment);
-    }
+    // The rule lives in `settlement::resolve_ceiling` so the live refund path
+    // and `preview_settlement` cannot disagree about it.
+    let (previous_refunded, record_ceiling) =
+        settlement::resolve_ceiling(env, &claim.payment_ref, claim.amount, claim.payment_amount)?;
 
     // Token client: use the cached token address instead of reading from storage.
     let token_client = token::Client::new(env, &cache.token_addr);
     let balance = token_client.balance(&env.current_contract_address());
+    // Deployed principal stays instantly redeemable: recall any shortfall
+    // from the yield strategy before the float check (issue #415).
+    let balance = strategy::ensure_liquidity(env, &token_client, balance, claim.amount)?;
     if balance < claim.amount {
         return Err(Error::InsufficientFloat);
     }
@@ -873,11 +1006,10 @@ fn claim_single(env: &Env, cache: &PolicyCache, claim: &RefundClaim) -> Result<(
     // exactly `amount`, so the float check above and the ceiling check against
     // the payment amount are unchanged. The fee rounds *up* (the
     // fractional-token remainder goes to the protocol).
-    let fee = refund_fee(claim.amount, cache.fee_bps);
-    let payout = claim.amount - fee;
+    let (fee, payout) = settlement::split_amount(claim.amount, cache.fee_bps);
 
     let fee_recipient = if fee > 0 {
-        let r = active_fee_recipient(env);
+        let r = active_fee_recipient(env)?;
         if r == env.current_contract_address() {
             return Err(Error::SelfTransfer);
         }
@@ -891,7 +1023,11 @@ fn claim_single(env: &Env, cache: &PolicyCache, claim: &RefundClaim) -> Result<(
         token_client.transfer(&env.current_contract_address(), &r, &fee);
     }
 
-    let cumulative_refunded = previous_refunded + claim.amount;
+    // Checked rather than bare: with `[profile.release]` setting
+    // `overflow-checks = true` and `panic = "abort"`, a bare `+` here would
+    // abort the host call. `add_amounts` maps to `Error::MathOverflow` instead
+    // (issue #718).
+    let cumulative_refunded = add_amounts(previous_refunded, claim.amount)?;
     let current_ledger = env.ledger().sequence();
     let record = RefundRecord {
         amount_refunded: cumulative_refunded,
@@ -912,9 +1048,7 @@ fn claim_single(env: &Env, cache: &PolicyCache, claim: &RefundClaim) -> Result<(
         .persistent()
         .extend_ttl(&DataKey::LastClaim, TTL_THRESHOLD, TTL_EXTEND);
 
-    env.storage()
-        .instance()
-        .extend_ttl(TTL_THRESHOLD, TTL_EXTEND);
+    extend_instance_ttl(env, TTL_THRESHOLD, TTL_EXTEND);
     let extend_to = refund_record_ttl_extend_to(env, window, claim.paid_at_ledger);
     // Threshold == extend_to (not TTL_THRESHOLD): see
     // `refund_record_ttl_extend_to` for why a small fixed threshold makes
@@ -938,6 +1072,15 @@ fn claim_single(env: &Env, cache: &PolicyCache, claim: &RefundClaim) -> Result<(
     }
     .publish(env);
 
+    // Merchant tier promotion: accrue the gross volume this claim settled and
+    // promote the merchant if it crossed the next rung. This runs only after
+    // the transfers and record write succeeded, so a claim that fails any gate
+    // above never counts toward a promotion. Skipped entirely when the vault
+    // has no ladder, so an untiered vault pays nothing extra per claim.
+    if cache.tiers_active {
+        tiers::on_settled(env, claim.amount);
+    }
+
     Ok(())
 }
 
@@ -948,6 +1091,7 @@ fn claim_single(env: &Env, cache: &PolicyCache, claim: &RefundClaim) -> Result<(
 const MAX_REFUND_BATCH_SIZE: u32 = 100;
 
 #[contract]
+/// Refund vault contract for holding settlement funds and processing refunds.
 pub struct RefundVault;
 
 const INITIAL_STORAGE_VERSION: u32 = 1;
@@ -1015,10 +1159,15 @@ impl RefundVault {
             .set(&DataKey::DomainSeparator, &separator);
         env.storage().instance().set(&DataKey::Nonce, &0u64);
 
-        env.storage()
-            .instance()
-            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND);
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
         Ok(())
+    }
+
+    /// The package version this contract was built from, the same value
+    /// `contractmeta!` records. No auth: read-only, and callable before
+    /// initialization, so a deployment can be checked against its source.
+    pub fn get_version(env: Env) -> String {
+        String::from_str(&env, env!("CARGO_PKG_VERSION"))
     }
 
     /// `initialize` alias of [`__constructor`](Self::__constructor) for
@@ -1029,11 +1178,11 @@ impl RefundVault {
     }
 
     /// Domain separator for this vault instance (issue #136).
-    pub fn get_domain_separator(env: Env) -> BytesN<32> {
+    pub fn get_domain_separator(env: Env) -> Result<BytesN<32>, Error> {
         env.storage()
             .instance()
             .get(&DataKey::DomainSeparator)
-            .unwrap()
+            .ok_or(Error::NotInitialized)
     }
 
     /// Current monotonic nonce (issue #136).
@@ -1048,17 +1197,24 @@ impl RefundVault {
         current_user_nonce(&env, &caller)
     }
 
-    pub fn deposit(env: Env, from: Address, amount: i128) -> Result<(), Error> {
-        acquire_reentrancy_lock(&env)?;
+    /// Deposit a positive amount from the vault admin, optionally applying a coupon.
+    ///
+    /// # Errors
+    /// - `Paused`: the vault is paused.
+    /// - `InvalidAmount`: `amount` is not positive.
+    /// - `NotInitialized`: the admin or settlement token is not configured.
+    /// - `Unauthorized`: `from` is not the vault admin.
+    /// - `CouponNotFound`: the supplied coupon ID does not exist.
+    /// - Errors returned by the reentrancy guard or while applying the coupon.
+    pub fn deposit(
+        env: Env,
+        from: Address,
+        amount: i128,
+        coupon_id: Option<u64>,
+    ) -> Result<(), Error> {
+        accensa_common::reentrancy::ReentrancyGuard::acquire(&env)?;
 
-        if env
-            .storage()
-            .instance()
-            .get(&DataKey::IsPaused)
-            .unwrap_or(false)
-        {
-            return Err(Error::Paused);
-        }
+        ensure_not_paused(&env)?;
 
         if amount <= 0 {
             return Err(Error::InvalidAmount);
@@ -1074,6 +1230,23 @@ impl RefundVault {
         }
         admin.require_auth();
 
+        let effective_amount = if let Some(id) = coupon_id {
+            let rec = coupons::get_coupon(&env, id).ok_or(Error::CouponNotFound)?;
+            let discount_bps = rec.discount_bps;
+            let eff = coupons::apply_coupon(&env, &from, id, amount)?;
+            CouponAppliedEvent {
+                coupon_id: id,
+                holder: from.clone(),
+                original_amount: amount,
+                effective_amount: eff,
+                discount_bps,
+            }
+            .publish(&env);
+            eff
+        } else {
+            amount
+        };
+
         let token_address: Address = env
             .storage()
             .instance()
@@ -1081,24 +1254,53 @@ impl RefundVault {
             .ok_or(Error::NotInitialized)?;
         let token_client = token::Client::new(&env, &token_address);
         let contract_addr = env.current_contract_address();
-        token_client.transfer(&admin, &contract_addr, &amount);
+        token_client.transfer(&admin, &contract_addr, &effective_amount);
 
         let nonce = increment_nonce(&env);
 
         DepositEvent {
             from: from.clone(),
-            amount,
+            amount: effective_amount,
             nonce,
         }
         .publish(&env);
 
-        env.storage()
-            .instance()
-            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND);
-        release_reentrancy_lock(&env);
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
+        accensa_common::reentrancy::ReentrancyGuard::release(&env);
         Ok(())
     }
 
+    /// Mint a new discount coupon NFT for `owner` (issue #453).
+    pub fn mint_coupon(
+        env: Env,
+        coupon_id: u64,
+        owner: Address,
+        discount_bps: u32,
+    ) -> Result<(), Error> {
+        let admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(Error::NotInitialized)?;
+        admin.require_auth();
+
+        coupons::mint_coupon(&env, coupon_id, owner, discount_bps)?;
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
+        Ok(())
+    }
+
+    /// Read the coupon record for `coupon_id`, or `None` if it does not exist.
+    pub fn get_coupon(env: Env, coupon_id: u64) -> Option<coupons::CouponRecord> {
+        coupons::get_coupon(&env, coupon_id)
+    }
+
+    /// Replace the settlement token when the vault has no token balance.
+    ///
+    /// Requires authorization from the configured merchant.
+    ///
+    /// # Errors
+    /// - `NotInitialized`: the vault admin is not configured.
+    /// - `FloatNotEmpty`: the current settlement token balance is nonzero.
     pub fn set_token(env: Env, new_token: Address) -> Result<(), Error> {
         let merchant: Address = env
             .storage()
@@ -1107,7 +1309,11 @@ impl RefundVault {
             .ok_or(Error::NotInitialized)?;
         merchant.require_auth();
 
-        let current_token: Address = env.storage().instance().get(&DataKey::Token).unwrap();
+        let current_token: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Token)
+            .ok_or(Error::NotInitialized)?;
         let token_client = token::Client::new(&env, &current_token);
         let balance = token_client.balance(&env.current_contract_address());
         if balance > 0 {
@@ -1115,30 +1321,69 @@ impl RefundVault {
         }
 
         env.storage().instance().set(&DataKey::Token, &new_token);
-        env.storage()
-            .instance()
-            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND);
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
         Ok(())
+    }
+
+    /// Escrow a Soroban NFT into the vault alongside the fungible float
+    /// (issue #474). `merchant` (the vault admin) deposits `token_id` from
+    /// `nft_contract` and binds it to `buyer`; only `buyer` may later redeem
+    /// it via [`Self::refund_nft`], and only `merchant` may reclaim it via
+    /// [`Self::claim_nft`].
+    pub fn deposit_nft(
+        env: Env,
+        merchant: Address,
+        buyer: Address,
+        nft_contract: Address,
+        token_id: u128,
+    ) -> Result<(), Error> {
+        nft_escrow::deposit(&env, &merchant, &buyer, &nft_contract, token_id)
+    }
+
+    /// Reclaim an escrowed NFT (cancellation / return). Callable only by the
+    /// merchant who escrowed it. Returns the exact `token_id` released, so
+    /// the returned asset is always the deposited one (issue #474).
+    pub fn claim_nft(
+        env: Env,
+        merchant: Address,
+        nft_contract: Address,
+        token_id: u128,
+    ) -> Result<u128, Error> {
+        nft_escrow::claim(&env, &merchant, &nft_contract, token_id)
+    }
+
+    /// Refund an escrowed NFT to the buyer it was escrowed for. Callable only
+    /// by that buyer. Returns the exact `token_id` released (issue #474).
+    pub fn refund_nft(
+        env: Env,
+        buyer: Address,
+        nft_contract: Address,
+        token_id: u128,
+    ) -> Result<u128, Error> {
+        nft_escrow::refund(&env, &buyer, &nft_contract, token_id)
+    }
+
+    /// Read-only: the escrow record for `(nft_contract, token_id)`, or
+    /// `None` if that NFT is not escrowed.
+    pub fn get_nft_escrow(
+        env: Env,
+        nft_contract: Address,
+        token_id: u128,
+    ) -> Option<nft_escrow::NftEscrowRecord> {
+        nft_escrow::get(&env, &nft_contract, token_id)
     }
 
     /// Refund part (or all) of an original payment.
     ///
-    /// `payment_amount` is the original payment amount and therefore the hard
-    /// ceiling: cumulative refunds for a payment may never exceed it. It is
-    /// supplied by the merchant on **every** call, mirroring how `paid_at_ledger`
-    /// is supplied, so the ceiling never depends on partial bookkeeping. The
-    /// refund window is evaluated against `paid_at_ledger` (the original
-    /// payment), not against a previous partial — each partial does not extend
-    /// the window for the next.
+    /// `payment_amount` is the original amount and therefore the hard ceiling
+    /// on cumulative refunds; like `paid_at_ledger` it is supplied on every
+    /// call, so the ceiling never depends on partial bookkeeping. The window is
+    /// evaluated against `paid_at_ledger`, so a partial never extends it. Thin
+    /// wrapper around the same claim path as [`RefundVault::claim_batch`].
     ///
-    /// This is a thin wrapper around the same shared claim path as
-    /// [`RefundVault::claim_batch`].
-    ///
-    /// Storage note (#99): the layout changed from a single `amount` record to a
-    /// cumulative record under a new `RefundV2` key. A `Refund` key written by
-    /// the legacy single-refund rule still denotes a fully-refunded payment and
-    /// is rejected with [`Error::ExceedsPayment`] rather than a silent
-    /// misinterpretation.
+    /// Storage note (#99): a legacy single-refund `Refund` key still denotes a
+    /// fully-refunded payment and is rejected with [`Error::ExceedsPayment`]
+    /// rather than misread.
     pub fn refund(
         env: Env,
         payment_ref: BytesN<32>,
@@ -1149,16 +1394,9 @@ impl RefundVault {
         vdf_proof: Option<BytesN<256>>,
         nonce: u64,
     ) -> Result<(), Error> {
-        acquire_reentrancy_lock(&env)?;
+        accensa_common::reentrancy::ReentrancyGuard::acquire(&env)?;
 
-        if env
-            .storage()
-            .instance()
-            .get(&DataKey::IsPaused)
-            .unwrap_or(false)
-        {
-            return Err(Error::Paused);
-        }
+        ensure_not_paused(&env)?;
 
         let merchant: Address = env
             .storage()
@@ -1177,52 +1415,32 @@ impl RefundVault {
             payment_amount,
             vdf_proof,
         };
-        let cache = read_policy_cache(&env);
+        let cache = read_policy_cache(&env)?;
         claim_single(&env, &cache, &claim)?;
 
-        release_reentrancy_lock(&env);
+        accensa_common::reentrancy::ReentrancyGuard::release(&env);
         Ok(())
     }
 
     /// Refund multiple claims in a single transaction.
     ///
-    /// Every element of `claims` is processed in order with exactly the same
-    /// logic as a [`RefundVault::refund`] call — validations, ceilings, fees,
-    /// the float check, cumulative-record storage, TTL extension and a
-    /// [`RefundEvent`] per element — so the whole batch shares one merchant
-    /// authorization and one reentrancy-lock acquisition. Unrelated
-    /// `payment_ref`s are independent; repeated refs accumulate against the
-    /// same ceiling across elements.
+    /// Each element is processed in order with exactly the same logic as
+    /// [`RefundVault::refund`], so the batch shares one merchant authorization
+    /// and one reentrancy lock; unrelated refs are independent, and repeated
+    /// refs accumulate against the same ceiling. The float is re-read per
+    /// element, so a batch cannot overdraw the vault more than the equivalent
+    /// sequence of single refunds.
     ///
-    /// The float is read afresh from the token contract before every element,
-    /// so a batch can never overdraw the vault any more than an equivalent
-    /// sequence of single refunds, and `paid_at_ledger` / `payment_amount` are
-    /// evaluated per claim.
-    ///
-    /// # Atomicity
-    ///
-    /// If any element fails, the call returns that error. A contract error
-    /// reverts the entire Soroban invocation — including the token transfers,
-    /// storage writes and events of the claims that already succeeded within
-    /// this call — so the batch is all-or-nothing: either every claim
-    /// persists, or none of them do.
-    ///
-    /// An empty `claims` vector succeeds as a no-op.
+    /// Atomic: a failing element's error reverts the whole invocation, token
+    /// transfers and events included. An empty `claims` vector is a no-op.
     pub fn claim_batch(env: Env, claims: Vec<RefundClaim>, nonce: u64) -> Result<(), Error> {
         if claims.len() > MAX_BATCH_SIZE {
             return Err(Error::BatchTooLarge);
         }
 
-        acquire_reentrancy_lock(&env)?;
+        accensa_common::reentrancy::ReentrancyGuard::acquire(&env)?;
 
-        if env
-            .storage()
-            .instance()
-            .get(&DataKey::IsPaused)
-            .unwrap_or(false)
-        {
-            return Err(Error::Paused);
-        }
+        ensure_not_paused(&env)?;
 
         let merchant: Address = env
             .storage()
@@ -1234,11 +1452,11 @@ impl RefundVault {
         check_and_bump_user_nonce(&env, &merchant, nonce)?;
 
         // Policy context is read once before the loop, not per item.
-        let cache = read_policy_cache(&env);
+        let cache = read_policy_cache(&env)?;
         for claim in claims.iter() {
             claim_single(&env, &cache, &claim)?;
         }
-        release_reentrancy_lock(&env);
+        accensa_common::reentrancy::ReentrancyGuard::release(&env);
         Ok(())
     }
 
@@ -1265,14 +1483,7 @@ impl RefundVault {
             return Err(Error::BatchTooLarge);
         }
 
-        if env
-            .storage()
-            .instance()
-            .get(&DataKey::IsPaused)
-            .unwrap_or(false)
-        {
-            return Err(Error::Paused);
-        }
+        ensure_not_paused(&env)?;
 
         let merchant: Address = env
             .storage()
@@ -1293,7 +1504,7 @@ impl RefundVault {
         // The loop below only touches per-payment storage and performs the
         // transfers; each item runs the identical per-claim logic as `refund`.
         // Policy context is read once before the loop, not per item.
-        let cache = read_policy_cache(&env);
+        let cache = read_policy_cache(&env)?;
         let mut payment_refs: Vec<BytesN<32>> = Vec::new(&env);
         let mut results = Vec::new(&env);
         for item in refunds.into_iter() {
@@ -1316,23 +1527,25 @@ impl RefundVault {
         }
         .publish(&env);
 
-        env.storage()
-            .instance()
-            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND);
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
         Ok(results)
     }
 
+    /// Withdraw a positive amount to `to`, recalling strategy funds if needed.
+    ///
+    /// Requires authorization from the configured merchant and an unpaused vault.
+    ///
+    /// # Errors
+    /// - `Paused`: the vault is paused.
+    /// - `InvalidAmount`: `amount` is not positive.
+    /// - `SelfTransfer`: `to` is the vault contract itself.
+    /// - `NotInitialized`: the merchant or settlement token is not configured.
+    /// - `InsufficientFloat`: available and recalled funds do not cover `amount`.
+    /// - Errors returned by the reentrancy guard or while ensuring liquidity.
     pub fn withdraw(env: Env, amount: i128, to: Address) -> Result<(), Error> {
-        acquire_reentrancy_lock(&env)?;
+        accensa_common::reentrancy::ReentrancyGuard::acquire(&env)?;
 
-        if env
-            .storage()
-            .instance()
-            .get(&DataKey::IsPaused)
-            .unwrap_or(false)
-        {
-            return Err(Error::Paused);
-        }
+        ensure_not_paused(&env)?;
 
         if amount <= 0 {
             return Err(Error::InvalidAmount);
@@ -1356,33 +1569,11 @@ impl RefundVault {
             .ok_or(Error::NotInitialized)?;
         let token_client = token::Client::new(&env, &token_address);
 
-        let mut contract_balance = token_client.balance(&env.current_contract_address());
-        if contract_balance < amount {
-            let deployed_principal: i128 = env
-                .storage()
-                .instance()
-                .get(&DataKey::DeployedPrincipal)
-                .unwrap_or(0);
-            if deployed_principal > 0 {
-                if let Some(strategy_addr) = env
-                    .storage()
-                    .instance()
-                    .get::<_, Address>(&DataKey::YieldStrategy)
-                {
-                    let needed = amount - contract_balance;
-                    let withdraw_amount = core::cmp::min(needed, deployed_principal);
-                    if withdraw_amount > 0 {
-                        let strategy_client = YieldStrategyClient::new(&env, &strategy_addr);
-                        let (_p, _y) = strategy_client.withdraw(&withdraw_amount);
-                        env.storage().instance().set(
-                            &DataKey::DeployedPrincipal,
-                            &(deployed_principal - withdraw_amount),
-                        );
-                        contract_balance = token_client.balance(&env.current_contract_address());
-                    }
-                }
-            }
-        }
+        // Recall deployed principal if the liquid float cannot cover this
+        // withdrawal (issue #415).
+        let contract_balance = token_client.balance(&env.current_contract_address());
+        let contract_balance =
+            strategy::ensure_liquidity(&env, &token_client, contract_balance, amount)?;
 
         if contract_balance < amount {
             return Err(Error::InsufficientFloat);
@@ -1399,10 +1590,8 @@ impl RefundVault {
         }
         .publish(&env);
 
-        env.storage()
-            .instance()
-            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND);
-        release_reentrancy_lock(&env);
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
+        accensa_common::reentrancy::ReentrancyGuard::release(&env);
         Ok(())
     }
 
@@ -1500,26 +1689,41 @@ impl RefundVault {
         }
         .publish(&env);
 
-        env.storage()
-            .instance()
-            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND);
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
         Ok(())
     }
 
+    /// Reads the policy proposal that is waiting out its timelock, if any.
+    /// Read-only and unauthenticated. Returns `None` when nothing was ever
+    /// proposed and again after `execute_policy` runs, which removes the
+    /// entry once the new values are applied.
     pub fn get_pending_policy(env: Env) -> Option<PolicyProposal> {
         env.storage().instance().get(&DataKey::PendingPolicy)
     }
 
+    /// The timelock every policy change must sit out before it can be
+    /// executed, in ledgers: `POLICY_TIMELOCK`, 17,280, about 24 hours at
+    /// ~5 s/ledger. Infallible — it reads a compile-time constant, not storage.
     pub fn get_policy_timelock() -> u32 {
         POLICY_TIMELOCK
     }
 
+    /// Reads the v2 refund record stored under `payment_ref`, or `None` when
+    /// the vault holds no record for that reference. Read-only and
+    /// unauthenticated; the caller checks the record's own state fields.
     pub fn get_refund(env: Env, payment_ref: BytesN<32>) -> Option<RefundRecord> {
         env.storage()
             .persistent()
             .get(&DataKey::RefundV2(payment_ref))
     }
 
+    /// Admin setter: store `contract` under the instance `SettlementContract`
+    /// key, overwriting any previous value. Pre-condition: the vault has an
+    /// `Admin` in instance storage, else `Error::NotInitialized`, and that
+    /// admin must authorize (an unauthorized call traps in `require_auth`
+    /// rather than returning an `Error`). Extends the instance TTL. No code in
+    /// this crate reads the key back, so this records the intended settlement
+    /// contract rather than changing how a refund is settled.
     pub fn set_settlement_contract(env: Env, contract: Address) -> Result<(), Error> {
         let merchant: Address = env
             .storage()
@@ -1532,9 +1736,7 @@ impl RefundVault {
             .instance()
             .set(&DataKey::SettlementContract, &contract);
 
-        env.storage()
-            .instance()
-            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND);
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
         Ok(())
     }
 
@@ -1551,12 +1753,13 @@ impl RefundVault {
         env.storage()
             .instance()
             .set(&DataKey::ClaimCooldown, &cooldown_secs);
-        env.storage()
-            .instance()
-            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND);
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
         Ok(())
     }
 
+    /// The minimum seconds between successive claims by the same recipient, as
+    /// written by `set_claim_cooldown`. Read-only; returns `0` when no value
+    /// has ever been set, which is the same value that disables the cooldown.
     pub fn get_claim_cooldown(env: Env) -> u64 {
         env.storage()
             .instance()
@@ -1631,9 +1834,7 @@ impl RefundVault {
             TTL_THRESHOLD,
             TTL_EXTEND,
         );
-        env.storage()
-            .instance()
-            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND);
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
 
         CommitEvent {
             operation,
@@ -1701,9 +1902,7 @@ impl RefundVault {
         env.storage()
             .persistent()
             .remove(&DataKey::Commit(commitment_hash.clone()));
-        env.storage()
-            .instance()
-            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND);
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
 
         CommitRevealedEvent {
             operation,
@@ -1740,9 +1939,7 @@ impl RefundVault {
         oracles.push_back(oracle);
         env.storage().instance().set(&DataKey::Oracles, &oracles);
 
-        env.storage()
-            .instance()
-            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND);
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
         Ok(())
     }
 
@@ -1786,9 +1983,7 @@ impl RefundVault {
         env.storage()
             .instance()
             .set(&DataKey::StorageVersion, &target_version);
-        env.storage()
-            .instance()
-            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND);
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
         Ok(())
     }
 
@@ -1801,7 +1996,8 @@ impl RefundVault {
             .get(&DataKey::Admin)
             .ok_or(Error::NotInitialized)?;
         admin.require_auth();
-        env.deployer().update_current_contract_wasm(wasm_hash);
+        env.deployer()
+            .update_current_contract(ContractExecutable::Wasm(wasm_hash));
         Ok(())
     }
 
@@ -1834,9 +2030,7 @@ impl RefundVault {
         let _ = oracles.remove(index);
         env.storage().instance().set(&DataKey::Oracles, &oracles);
 
-        env.storage()
-            .instance()
-            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND);
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
         Ok(())
     }
 
@@ -1873,9 +2067,7 @@ impl RefundVault {
                 .instance()
                 .remove(&DataKey::TimePolicyContract),
         }
-        env.storage()
-            .instance()
-            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND);
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
         Ok(())
     }
 
@@ -1896,9 +2088,7 @@ impl RefundVault {
                 .set(&DataKey::VdfPolicyContract, &policy),
             None => env.storage().instance().remove(&DataKey::VdfPolicyContract),
         }
-        env.storage()
-            .instance()
-            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND);
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
         Ok(())
     }
 
@@ -1993,16 +2183,19 @@ impl RefundVault {
         FeeConfigUpdatedEvent {
             field: Symbol::new(&env, "fee_bps"),
             fee_bps: bps,
-            fee_recipient: active_fee_recipient(&env),
+            fee_recipient: active_fee_recipient(&env)?,
         }
         .publish(&env);
 
-        env.storage()
-            .instance()
-            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND);
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
         Ok(())
     }
 
+    /// Admin setter: move the address fees accrue to, replacing the recipient
+    /// captured at initialization. Returns `Error::SelfTransfer` before any
+    /// auth if `recipient` is this contract, and `Error::NotInitialized` when
+    /// the vault has no `Admin`; the admin must authorize otherwise. Publishes
+    /// `FeeConfigUpdatedEvent` with `field` set to "fee_recipient".
     pub fn set_fee_recipient(env: Env, recipient: Address) -> Result<(), Error> {
         if recipient == env.current_contract_address() {
             return Err(Error::SelfTransfer);
@@ -2025,9 +2218,7 @@ impl RefundVault {
         }
         .publish(&env);
 
-        env.storage()
-            .instance()
-            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND);
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
         Ok(())
     }
 
@@ -2068,9 +2259,7 @@ impl RefundVault {
         }
         .publish(&env);
 
-        env.storage()
-            .instance()
-            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND);
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
         Ok(())
     }
 
@@ -2096,9 +2285,7 @@ impl RefundVault {
         }
         .publish(&env);
 
-        env.storage()
-            .instance()
-            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND);
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
         Ok(())
     }
 
@@ -2117,27 +2304,79 @@ impl RefundVault {
     // with the standard TTL budget after every write.
 
     /// Register an external yield strategy contract. Only callable by admin.
+    ///
+    /// The strategy must first be whitelisted with
+    /// [`RefundVault::approve_yield_strategy`] (`StrategyNotApproved`
+    /// otherwise), and a different strategy cannot replace one that still
+    /// holds deployed principal (`StrategyHasPrincipal`).
     pub fn set_yield_strategy(env: Env, strategy: Address) -> Result<(), Error> {
-        let merchant: Address = env
-            .storage()
-            .instance()
-            .get(&DataKey::Admin)
-            .ok_or(Error::NotInitialized)?;
-        merchant.require_auth();
-
-        env.storage()
-            .persistent()
-            .set(&DataKey::YieldStrategy, &strategy);
-        persist_yield_ttl(&env, &DataKey::YieldStrategy);
-
-        env.storage()
-            .instance()
-            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND);
+        strategy::set_active(&env, strategy)?;
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
         Ok(())
+    }
+
+    /// Add a yield strategy to the admin-approved whitelist (issue #415).
+    pub fn approve_yield_strategy(env: Env, strategy: Address) -> Result<(), Error> {
+        strategy::approve(&env, strategy)?;
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
+        Ok(())
+    }
+
+    /// Remove a yield strategy from the whitelist (issue #415). Revoking the
+    /// active strategy also unregisters it and requires its principal to have
+    /// been fully recalled first (`StrategyHasPrincipal`).
+    pub fn revoke_yield_strategy(env: Env, strategy: Address) -> Result<(), Error> {
+        strategy::revoke(&env, strategy)?;
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
+        Ok(())
+    }
+
+    /// Read-only: whether `strategy` is on the whitelist.
+    pub fn is_strategy_approved(env: Env, strategy: Address) -> bool {
+        strategy::is_approved(&env, &strategy)
+    }
+
+    /// Set the address that receives harvested yield: the protocol treasury
+    /// or a merchant rebate pool (issue #415). Admin only.
+    pub fn set_yield_recipient(env: Env, recipient: Address) -> Result<(), Error> {
+        strategy::set_recipient(&env, recipient)?;
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
+        Ok(())
+    }
+
+    /// Read-only: the yield recipient (the merchant when none is configured).
+    pub fn get_yield_recipient(env: Env) -> Result<Address, Error> {
+        strategy::recipient(&env)
+    }
+
+    /// Pay all harvested yield to the yield recipient (issue #415). Admin
+    /// only. Returns the amount distributed.
+    pub fn distribute_yield(env: Env) -> Result<i128, Error> {
+        accensa_common::reentrancy::ReentrancyGuard::acquire(&env)?;
+        ensure_not_paused(&env)?;
+        let amount = strategy::distribute(&env)?;
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
+        accensa_common::reentrancy::ReentrancyGuard::release(&env);
+        Ok(amount)
+    }
+
+    /// Recall **all** deployed principal from the active strategy (issue
+    /// #415). Admin only. Unlike the other yield entry points this works
+    /// while the vault is paused, so capital can always be brought home.
+    /// Returns the principal recalled.
+    pub fn emergency_exit_yield(env: Env) -> Result<i128, Error> {
+        accensa_common::reentrancy::ReentrancyGuard::acquire(&env)?;
+        let principal = strategy::emergency_exit(&env)?;
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
+        accensa_common::reentrancy::ReentrancyGuard::release(&env);
+        Ok(principal)
     }
 
     /// Set the minimum reserve ratio in basis points (1 bp = 0.01%).
     /// E.g., 2000 = 20% of total vault value must remain as liquid token balance.
+    ///
+    /// Rejects `InvalidRatio` when the new reserve and the already-stored
+    /// deployment ceiling cannot both be honoured (issue #965).
     pub fn set_reserve_ratio(env: Env, basis_points: u32) -> Result<(), Error> {
         if basis_points > 10_000 {
             return Err(Error::InvalidRatio);
@@ -2150,19 +2389,23 @@ impl RefundVault {
             .ok_or(Error::NotInitialized)?;
         merchant.require_auth();
 
+        let max_deploy: Option<u32> = env.storage().persistent().get(&DataKey::MaxDeployRatio);
+        ratios_compatible(Some(basis_points), max_deploy)?;
+
         env.storage()
             .persistent()
             .set(&DataKey::ReserveRatio, &basis_points);
         persist_yield_ttl(&env, &DataKey::ReserveRatio);
 
-        env.storage()
-            .instance()
-            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND);
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
         Ok(())
     }
 
     /// Set the maximum deployment ratio in basis points.
     /// E.g., 8000 = at most 80% of total vault value can be deployed to yield.
+    ///
+    /// Rejects `InvalidRatio` when the new ceiling and the already-stored
+    /// reserve ratio cannot both be honoured (issue #965).
     pub fn set_max_deploy_ratio(env: Env, basis_points: u32) -> Result<(), Error> {
         if basis_points > 10_000 {
             return Err(Error::InvalidRatio);
@@ -2175,14 +2418,15 @@ impl RefundVault {
             .ok_or(Error::NotInitialized)?;
         merchant.require_auth();
 
+        let reserve: Option<u32> = env.storage().persistent().get(&DataKey::ReserveRatio);
+        ratios_compatible(reserve, Some(basis_points))?;
+
         env.storage()
             .persistent()
             .set(&DataKey::MaxDeployRatio, &basis_points);
         persist_yield_ttl(&env, &DataKey::MaxDeployRatio);
 
-        env.storage()
-            .instance()
-            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND);
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
         Ok(())
     }
 
@@ -2194,16 +2438,9 @@ impl RefundVault {
     /// - Post-deployment liquid balance >= reserve_ratio * total_value
     /// - Total deployed <= max_deploy_ratio * total_value
     pub fn deploy_to_yield(env: Env, amount: i128) -> Result<(), Error> {
-        acquire_reentrancy_lock(&env)?;
+        accensa_common::reentrancy::ReentrancyGuard::acquire(&env)?;
 
-        if env
-            .storage()
-            .instance()
-            .get(&DataKey::IsPaused)
-            .unwrap_or(false)
-        {
-            return Err(Error::Paused);
-        }
+        ensure_not_paused(&env)?;
 
         if amount <= 0 {
             return Err(Error::InvalidAmount);
@@ -2221,8 +2458,19 @@ impl RefundVault {
             .persistent()
             .get(&DataKey::YieldStrategy)
             .ok_or(Error::StrategyNotSet)?;
+        if !strategy::is_approved(&env, &strategy) {
+            return Err(Error::StrategyNotApproved);
+        }
+        // Re-check the interface before any tokens leave the vault, so a
+        // whitelisted address that no longer (or never did) implement the
+        // strategy interface cannot trap the transferred float.
+        strategy::validate_interface(&env, &strategy)?;
 
-        let token_addr: Address = env.storage().instance().get(&DataKey::Token).unwrap();
+        let token_addr: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Token)
+            .ok_or(Error::NotInitialized)?;
         let token_client = token::Client::new(&env, &token_addr);
         let token_balance = token_client.balance(&env.current_contract_address());
 
@@ -2244,7 +2492,11 @@ impl RefundVault {
         // total_value = liquid tokens + deployed principal
         // (harvested yield has already been transferred to the vault and is part of token_balance,
         //  but it belongs to the operator, not the principal pool — subtract it)
-        let total_value = token_balance + deployed - harvested;
+        // Checked rather than bare: an overflowing `+`/`-` here would abort
+        // the host call under the release profile's overflow checks.
+        // `add_amounts`/`sub_amounts` map to `Error::MathOverflow` instead
+        // (issue #719).
+        let total_value = sub_amounts(add_amounts(token_balance, deployed)?, harvested)?;
 
         // Reserve check: after deployment, liquid tokens must cover the reserve.
         let reserve_ratio: u32 = env
@@ -2253,7 +2505,8 @@ impl RefundVault {
             .get(&DataKey::ReserveRatio)
             .unwrap_or(0);
         let post_deploy_balance = token_balance - amount;
-        let reserve_required = total_value * reserve_ratio as i128 / 10_000;
+        // Checked ratio: the intermediate product is what can overflow.
+        let reserve_required = mul_ratio(total_value, reserve_ratio as i128, 10_000)?;
         if post_deploy_balance < reserve_required {
             return Err(Error::InsufficientReserve);
         }
@@ -2264,8 +2517,8 @@ impl RefundVault {
             .persistent()
             .get(&DataKey::MaxDeployRatio)
             .unwrap_or(10_000);
-        let post_deploy_total = deployed + amount;
-        let max_deploy = total_value * max_deploy_ratio as i128 / 10_000;
+        let post_deploy_total = add_amounts(deployed, amount)?;
+        let max_deploy = mul_ratio(total_value, max_deploy_ratio as i128, 10_000)?;
         if post_deploy_total > max_deploy {
             return Err(Error::DeploymentExceedsMax);
         }
@@ -2278,7 +2531,7 @@ impl RefundVault {
 
         env.storage()
             .persistent()
-            .set(&DataKey::DeployedPrincipal, &(deployed + amount));
+            .set(&DataKey::DeployedPrincipal, &post_deploy_total);
         persist_yield_ttl(&env, &DataKey::DeployedPrincipal);
 
         let nonce = increment_nonce(&env);
@@ -2290,10 +2543,8 @@ impl RefundVault {
         }
         .publish(&env);
 
-        env.storage()
-            .instance()
-            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND);
-        release_reentrancy_lock(&env);
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
+        accensa_common::reentrancy::ReentrancyGuard::release(&env);
         Ok(())
     }
 
@@ -2302,16 +2553,9 @@ impl RefundVault {
     ///
     /// `principal` is the amount of originally-deployed principal to reclaim.
     pub fn withdraw_from_yield(env: Env, principal: i128) -> Result<(), Error> {
-        acquire_reentrancy_lock(&env)?;
+        accensa_common::reentrancy::ReentrancyGuard::acquire(&env)?;
 
-        if env
-            .storage()
-            .instance()
-            .get(&DataKey::IsPaused)
-            .unwrap_or(false)
-        {
-            return Err(Error::Paused);
-        }
+        ensure_not_paused(&env)?;
 
         if principal <= 0 {
             return Err(Error::InvalidAmount);
@@ -2330,64 +2574,22 @@ impl RefundVault {
             .get(&DataKey::YieldStrategy)
             .ok_or(Error::StrategyNotSet)?;
 
-        let deployed: i128 = env
-            .storage()
-            .persistent()
-            .get(&DataKey::DeployedPrincipal)
-            .unwrap_or(0);
-        if principal > deployed {
-            return Err(Error::NothingToWithdraw);
-        }
+        // Books the principal/yield split and emits `YieldWithdrawnEvent`,
+        // cross-checking the strategy's report against the actual token
+        // balance delta (issue #415).
+        strategy::recall_principal(&env, &strategy, principal)?;
 
-        let strategy_client = YieldStrategyClient::new(&env, &strategy);
-        let (principal_returned, yield_returned) = strategy_client.withdraw(&principal);
-
-        let harvested: i128 = env
-            .storage()
-            .persistent()
-            .get(&DataKey::HarvestedYield)
-            .unwrap_or(0);
-
-        env.storage().persistent().set(
-            &DataKey::DeployedPrincipal,
-            &(deployed - principal_returned),
-        );
-        env.storage()
-            .persistent()
-            .set(&DataKey::HarvestedYield, &(harvested + yield_returned));
-        persist_yield_ttl(&env, &DataKey::DeployedPrincipal);
-        persist_yield_ttl(&env, &DataKey::HarvestedYield);
-
-        let nonce = increment_nonce(&env);
-
-        YieldWithdrawnEvent {
-            strategy,
-            principal: principal_returned,
-            yield_amount: yield_returned,
-            nonce,
-        }
-        .publish(&env);
-
-        env.storage()
-            .instance()
-            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND);
-        release_reentrancy_lock(&env);
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
+        accensa_common::reentrancy::ReentrancyGuard::release(&env);
         Ok(())
     }
 
     /// Harvest accrued yield from the strategy without touching deployed principal.
     /// Yield tokens are transferred to the vault and tracked for operator withdrawal.
     pub fn harvest_yield(env: Env) -> Result<(), Error> {
-        acquire_reentrancy_lock(&env)?;
+        accensa_common::reentrancy::ReentrancyGuard::acquire(&env)?;
 
-        if env
-            .storage()
-            .instance()
-            .get(&DataKey::IsPaused)
-            .unwrap_or(false)
-        {
-            return Err(Error::Paused);
-        }
+        ensure_not_paused(&env)?;
 
         let merchant: Address = env
             .storage()
@@ -2414,9 +2616,10 @@ impl RefundVault {
             .persistent()
             .get(&DataKey::HarvestedYield)
             .unwrap_or(0);
+        let total_harvested = add_amounts(harvested, yield_amount)?;
         env.storage()
             .persistent()
-            .set(&DataKey::HarvestedYield, &(harvested + yield_amount));
+            .set(&DataKey::HarvestedYield, &total_harvested);
         persist_yield_ttl(&env, &DataKey::HarvestedYield);
 
         let nonce = increment_nonce(&env);
@@ -2427,10 +2630,8 @@ impl RefundVault {
         }
         .publish(&env);
 
-        env.storage()
-            .instance()
-            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND);
-        release_reentrancy_lock(&env);
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
+        accensa_common::reentrancy::ReentrancyGuard::release(&env);
         Ok(())
     }
 
@@ -2478,9 +2679,7 @@ impl RefundVault {
         }
         .publish(&env);
 
-        env.storage()
-            .instance()
-            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND);
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
         Ok(())
     }
 
@@ -2498,12 +2697,75 @@ impl RefundVault {
         }
         .publish(&env);
 
-        env.storage()
-            .instance()
-            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND);
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
         Ok(())
     }
 
+    /// Configure the dust sweep (issue #427): residual balances strictly
+    /// below `threshold` are sweepable, and swept dust is sent to
+    /// `treasury`. Merchant (admin) only.
+    ///
+    /// # Errors
+    /// - `InvalidAmount`: `threshold <= 0`.
+    /// - `SelfTransfer`: `treasury` is the vault itself.
+    pub fn set_dust_config(env: Env, threshold: i128, treasury: Address) -> Result<(), Error> {
+        dust::set_dust_config(&env, threshold, treasury)
+    }
+
+    /// Current dust threshold (defaults to [`dust::DEFAULT_DUST_THRESHOLD`]).
+    pub fn get_dust_threshold(env: Env) -> i128 {
+        dust::dust_threshold(&env)
+    }
+
+    /// Address that receives swept dust.
+    pub fn get_dust_treasury(env: Env) -> Address {
+        dust::dust_treasury(&env)
+    }
+
+    /// Sweep the unrefunded remainder of `payment_ref`'s escrow to the dust
+    /// treasury and delete its refund record (issue #427). Merchant (admin)
+    /// only. Returns the amount swept (`0` when the record was fully
+    /// refunded and is only reclaimed).
+    ///
+    /// # Errors
+    /// - `RefundNotFound`: no refund record exists for `payment_ref`.
+    /// - `InvalidAmount`: the remainder is not strictly below the dust
+    ///   threshold.
+    /// - `TimelockNotExpired`: the escrow has not been closed for more than
+    ///   [`dust::DUST_SWEEP_DELAY_LEDGERS`] ledgers.
+    /// - `InsufficientFloat`: the vault cannot cover the remainder.
+    pub fn sweep_dust(env: Env, payment_ref: BytesN<32>) -> Result<i128, Error> {
+        dust::sweep_dust(&env, payment_ref)
+    }
+
+    /// Flash-borrow `amount` of the vault's liquid float (issue #442). The
+    /// tokens are sent to `receiver`, whose `on_flash_loan` callback must
+    /// return `amount` plus a 0.09% premium to the vault before this call
+    /// ends; the premium is forwarded to the fee recipient. Merchant (admin)
+    /// only. Returns the premium charged.
+    ///
+    /// # Errors
+    /// - `InvalidAmount`: `amount <= 0`.
+    /// - `SelfTransfer`: `receiver` is the vault itself.
+    /// - `InsufficientFloat`: `amount` exceeds the liquid float, or the
+    ///   receiver did not repay `amount + fee` (the loan is reverted).
+    pub fn flash_loan(
+        env: Env,
+        receiver: Address,
+        amount: i128,
+        data: Bytes,
+    ) -> Result<i128, Error> {
+        flash_loan::flash_loan(&env, receiver, amount, data)
+    }
+
+    /// Tops up the TTL of the v2 refund record for `payment_ref`: the entry is
+    /// extended by the ledgers still remaining before `paid_at_ledger +
+    /// refund_window` (the window read from instance storage), with a floor of
+    /// `TTL_EXTEND`, or by the network maximum TTL when the window is 0 — the
+    /// same "no time bound" reading `refund` gives it. Takes no auth, requires
+    /// no admin, and changes nothing but the extension, so any caller may keep
+    /// a record alive. Returns `Error::RefundNotFound` when the vault holds no
+    /// v2 record for that reference.
     pub fn extend_refund_ttl(env: Env, payment_ref: BytesN<32>) -> Result<(), Error> {
         let record: RefundRecord = env
             .storage()
@@ -2515,7 +2777,7 @@ impl RefundVault {
             .storage()
             .instance()
             .get(&DataKey::RefundWindow)
-            .unwrap();
+            .ok_or(Error::NotInitialized)?;
 
         let extend_to = refund_record_ttl_extend_to(&env, window, record.paid_at_ledger);
         // Threshold == extend_to: a caller invoking this well before expiry
@@ -2531,6 +2793,11 @@ impl RefundVault {
         Ok(())
     }
 
+    /// Begins the two-step admin handover: stores `new_admin` under
+    /// `PendingAdmin` and publishes `AdminTransferInitiatedEvent`.
+    /// Pre-condition: the vault has an `Admin`, else `Error::NotInitialized`,
+    /// and that admin must authorize. Nothing changes until `accept_admin`
+    /// runs with the pending admin's own auth.
     pub fn transfer_admin(env: Env, new_admin: Address) -> Result<(), Error> {
         let admin: Address = env
             .storage()
@@ -2549,9 +2816,7 @@ impl RefundVault {
         }
         .publish(&env);
 
-        env.storage()
-            .instance()
-            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND);
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
         Ok(())
     }
 
@@ -2578,9 +2843,7 @@ impl RefundVault {
         }
         .publish(&env);
 
-        env.storage()
-            .instance()
-            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND);
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
         Ok(())
     }
 
@@ -2600,17 +2863,57 @@ impl RefundVault {
     }
 }
 
+/// Boundary test for `claim_single`'s checked cumulative sum (issue #718).
+#[cfg(test)]
+mod claim_single_overflow_tests;
+/// Boundary tests for `deploy_to_yield`'s checked arithmetic (issue #719).
+#[cfg(test)]
+mod deploy_to_yield_overflow_tests;
+/// Typed failure for the missing `DataKey::Token` in `deploy_to_yield` (issue #685).
+#[cfg(test)]
+mod deploy_to_yield_token_tests;
+#[cfg(test)]
+mod dust_tests;
+/// Typed failure for the missing `DataKey::RefundWindow` in `extend_refund_ttl`
+/// (issue #686).
+#[cfg(test)]
+mod extend_refund_ttl_window_tests;
+#[cfg(test)]
+mod flash_loan_tests;
 #[cfg(test)]
 mod fuzz_test;
+/// Boundary test for `harvest_yield`'s checked running total (issue #720).
+#[cfg(test)]
+mod harvest_yield_overflow_tests;
+#[cfg(test)]
+mod migration_tests;
 #[cfg(test)]
 mod oracle_tests;
 #[cfg(test)]
+mod preview_settlement_overflow_tests;
+#[cfg(test)]
+mod recall_principal_overflow_tests;
+#[cfg(test)]
 mod reentrancy_tests;
+/// Boundary test for `refund_fee`'s checked fee decomposition (issue #717).
+#[cfg(test)]
+mod refund_fee_overflow_tests;
+#[cfg(test)]
+mod settlement_ceiling_test;
+#[cfg(test)]
+mod settlement_test;
+/// Yield-bearing escrow strategy hook tests (issue #415).
+#[cfg(test)]
+mod strategy_tests;
 #[cfg(test)]
 mod test;
 #[cfg(test)]
 mod test_helpers;
+#[cfg(test)]
+mod tier_tests;
+#[cfg(test)]
 mod token_agnostic_tests;
+#[cfg(test)]
 mod yield_tests;
 
 /// Security audit tests for the commit-reveal scheme (issue #128): simulate
@@ -2623,3 +2926,144 @@ mod commit_reveal_tests;
 // free of the prebuilt-WASM requirement and the `budget_macros` dev-dependency.
 #[cfg(all(test, feature = "budget-assert"))]
 mod budget_test;
+
+#[cfg(test)]
+mod pre_init_errors {
+    use super::*;
+    use crate::test_helpers::vault_init;
+    use soroban_sdk::{testutils::Address as _, Address, BytesN, Env, Vec};
+
+    fn uninitialized_vault(env: &Env) -> Address {
+        let vault_id = env.register(
+            RefundVault,
+            (vault_init(
+                env,
+                &Address::generate(env),
+                &Address::generate(env),
+                0,
+            ),),
+        );
+        env.as_contract(&vault_id, || {
+            env.storage().instance().remove(&DataKey::Admin);
+            env.storage().instance().remove(&DataKey::Token);
+            env.storage().instance().remove(&DataKey::DomainSeparator);
+            env.storage().instance().remove(&DataKey::RefundWindow);
+        });
+        vault_id
+    }
+
+    #[test]
+    fn test_uninitialized_refund_fails_with_not_initialized() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let vault_id = uninitialized_vault(&env);
+        let vault = RefundVaultClient::new(&env, &vault_id);
+
+        let payment_ref = BytesN::from_array(&env, &[1u8; 32]);
+        let recipient = Address::generate(&env);
+        let res = vault.try_refund(&payment_ref, &recipient, &100, &10, &100, &None, &0);
+        assert_eq!(res, Err(Ok(Error::NotInitialized)));
+    }
+
+    #[test]
+    fn test_uninitialized_claim_batch_fails_with_not_initialized() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let vault_id = uninitialized_vault(&env);
+        let vault = RefundVaultClient::new(&env, &vault_id);
+
+        let mut claims = Vec::new(&env);
+        claims.push_back(RefundClaim {
+            payment_ref: BytesN::from_array(&env, &[1u8; 32]),
+            recipient: Address::generate(&env),
+            amount: 100,
+            paid_at_ledger: 10,
+            payment_amount: 100,
+            vdf_proof: None,
+        });
+        let res = vault.try_claim_batch(&claims, &0);
+        assert_eq!(res, Err(Ok(Error::NotInitialized)));
+    }
+
+    #[test]
+    fn test_uninitialized_process_batch_fails_with_not_initialized() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let vault_id = uninitialized_vault(&env);
+        let vault = RefundVaultClient::new(&env, &vault_id);
+
+        let mut refunds = Vec::new(&env);
+        refunds.push_back(RefundParam {
+            payment_ref: BytesN::from_array(&env, &[1u8; 32]),
+            recipient: Address::generate(&env),
+            amount: 100,
+            paid_at_ledger: 10,
+            payment_amount: 100,
+            vdf_proof: None,
+        });
+        let res = vault.try_process_batch(&refunds, &0);
+        assert_eq!(res, Err(Ok(Error::NotInitialized)));
+    }
+
+    #[test]
+    fn test_uninitialized_get_domain_separator_fails_with_not_initialized() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let vault_id = uninitialized_vault(&env);
+        let vault = RefundVaultClient::new(&env, &vault_id);
+
+        let res = vault.try_get_domain_separator();
+        assert_eq!(res, Err(Ok(Error::NotInitialized)));
+    }
+
+    #[test]
+    fn test_uninitialized_set_token_fails_with_not_initialized() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let vault_id = uninitialized_vault(&env);
+        let vault = RefundVaultClient::new(&env, &vault_id);
+
+        let token = Address::generate(&env);
+        let res = vault.try_set_token(&token);
+        assert_eq!(res, Err(Ok(Error::NotInitialized)));
+    }
+
+    #[test]
+    fn test_uninitialized_deploy_to_yield_fails_with_not_initialized() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let vault_id = uninitialized_vault(&env);
+        let vault = RefundVaultClient::new(&env, &vault_id);
+
+        let res = vault.try_deploy_to_yield(&100);
+        assert_eq!(res, Err(Ok(Error::NotInitialized)));
+    }
+
+    #[test]
+    fn test_uninitialized_extend_refund_ttl_fails_with_not_initialized() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let vault_id = uninitialized_vault(&env);
+        let vault = RefundVaultClient::new(&env, &vault_id);
+
+        let payment_ref = BytesN::from_array(&env, &[1u8; 32]);
+        let buyer = Address::generate(&env);
+
+        env.as_contract(&vault_id, || {
+            let ledger = env.ledger().sequence();
+            env.storage().persistent().set(
+                &DataKey::RefundV2(payment_ref.clone()),
+                &RefundRecord {
+                    amount_refunded: 100,
+                    payment_amount: 100,
+                    paid_at_ledger: ledger,
+                    recipient: buyer,
+                    ledger,
+                },
+            );
+        });
+
+        let res = vault.try_extend_refund_ttl(&payment_ref);
+        assert_eq!(res, Err(Ok(Error::NotInitialized)));
+    }
+}

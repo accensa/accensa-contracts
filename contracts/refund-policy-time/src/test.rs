@@ -97,6 +97,29 @@ fn disabled_gates_admit_every_claim() {
 }
 
 #[test]
+fn boundary_timestamps_step_on_overflow_transitions_to_expired() {
+    let env = Env::default();
+    let start_time = u64::MAX - 100;
+
+    // grace_period pushes start_time past u64::MAX; saturating_add keeps the
+    // threshold at u64::MAX so the final instant is Expired, not wrapped.
+    assert_eq!(
+        determine_refund_state(&env, u64::MAX, start_time, 200, 0),
+        RefundState::Expired
+    );
+    // Adding cooldown past the saturated grace threshold must not wrap either.
+    assert_eq!(
+        determine_refund_state(&env, u64::MAX, start_time, 200, 300),
+        RefundState::Expired
+    );
+    // Normal ranges keep their classifications.
+    assert_eq!(
+        determine_refund_state(&env, start_time + 50, start_time, 200, 300),
+        RefundState::GracePeriod
+    );
+}
+
+#[test]
 fn rejects_params_that_do_not_decode() {
     let env = env_with_ledger(0, 0);
     let client = register(&env);

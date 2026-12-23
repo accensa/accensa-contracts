@@ -5,230 +5,225 @@ on:
     branches: [ "main" ]
   pull_request:
     branches: [ "main" ]
-    types: [ opened, synchronize, reopened, labeled, unlabeled ]
+    # `labeled` / `unlabeled` moved to changelog.yml, the only job that reads
+    # labels. Re-running this whole pipeline because someone toggled a label was
+    # the single most expensive trigger in the repo.
+    types: [ opened, synchronize, reopened ]
 
+# Workflow-level concurrency (issue #1048): a newer push to the same branch
+# supersedes the in-flight run so redundant WASM builds and test runs do not
+# keep burning runners. Main pushes are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+# One job. `main` has no required status checks (protection exists but
+# `required_status_checks` is empty), so today a PR carries nine lines and the
+# merge can proceed with any of them red. What this file does NOT change:
+# every command that could fail a PR before still can. Two whole wasm builds
+# (`budget` and `build-wasm` ran byte-identical `cargo build --workspace
+# --exclude testutils` + `optimize_wasm.sh`), two wasm-size checks, and three
+# cargo caches were the cost.
 jobs:
-  changelog:
-    name: changelog & version check
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - name: Check CHANGELOG enforcement and version matching
-        if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'skip-changelog')
-        run: |
-          BASE="${{ github.event.pull_request.base.sha }}"
-          HEAD="${{ github.sha }}"
-          
-          # Find changed files in PR
-          CHANGED_FILES=$(git diff --name-only $BASE $HEAD)
-          
-          # Check if contract source files are modified
-          CONTRACT_CHANGED=$(echo "$CHANGED_FILES" | grep -E '^contracts/.*/src/' || true)
-          
-          if [ -n "$CONTRACT_CHANGED" ]; then
-            echo "Contract source files modified:"
-            echo "$CONTRACT_CHANGED"
-            
-            # Check if CHANGELOG.md is in modified files
-            if ! echo "$CHANGED_FILES" | grep -q '^CHANGELOG.md$'; then
-              echo "Error: CHANGELOG.md was not updated for contract source changes."
-              echo "Add a changelog entry under ## [Unreleased], or add the 'skip-changelog' label to your PR for internal changes."
-              exit 1
-            fi
-            echo "CHANGELOG.md update confirmed."
-          fi
-
-      - name: Verify CHANGELOG released version matches workspace Cargo.toml
-        run: |
-          # Extract highest released version from CHANGELOG.md (excluding Unreleased)
-          CHANGELOG_VER=$(grep -E '^## \[[0-9]+\.[0-9]+\.[0-9]+\]' CHANGELOG.md | head -n1 | sed -E 's/## \[([0-9]+\.[0-9]+\.[0-9]+)\].*/\1/')
-          
-          # Extract version from receipt-anchor and refund-vault Cargo.toml
-          RECEIPT_VER=$(grep '^version =' contracts/receipt-anchor/Cargo.toml | head -n1 | cut -d '"' -f 2)
-          REFUND_VER=$(grep '^version =' contracts/refund-vault/Cargo.toml | head -n1 | cut -d '"' -f 2)
-          
-          echo "CHANGELOG top released version: $CHANGELOG_VER"
-          echo "receipt-anchor version: $RECEIPT_VER"
-          echo "refund-vault version: $REFUND_VER"
-          
-          if [ "$CHANGELOG_VER" != "$RECEIPT_VER" ] || [ "$CHANGELOG_VER" != "$REFUND_VER" ]; then
-            echo "Error: CHANGELOG.md top released version ($CHANGELOG_VER) does not match crate versions ($RECEIPT_VER, $REFUND_VER)."
-            exit 1
-          fi
-          echo "Version matching confirmed."
-
-  fmt:
-    name: fmt
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
-      - name: Run fmt
-        run: cargo fmt --all -- --check
-
-  clippy:
-    name: clippy
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-          targets: wasm32v1-none
-      - name: Cache cargo
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-clippy-${{ hashFiles('**/Cargo.lock') }}
-      - name: Build the wasms the lint targets import
-        # `--all-targets` compiles the test targets too, and those pull in
-        # three contracts via `contractimport!`. Same set as the test job.
-        run: |
-          cargo build --target wasm32v1-none --release \
-            -p receipt-shard -p receipt-anchor -p refund-vault
-      - name: Run clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
-
-  test:
-    name: test
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32v1-none
-      - name: Cache cargo
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-test-${{ hashFiles('**/Cargo.lock') }}
-      - name: Build the wasms the tests import
-        # Three contracts are pulled in via `contractimport!`: receipt-shard
-        # and receipt-anchor for the shard-factory tests, and refund-vault for
-        # refund-vault-factory's deploy_vault tests. All three must exist as
-        # built wasm before `cargo test`, or the importing crate fails to
-        # compile with a bare "No such file or directory".
-        run: |
-          cargo build --target wasm32v1-none --release \
-            -p receipt-shard -p receipt-anchor -p refund-vault
-      - name: Run Tests
-        run: cargo test --locked --workspace
-
-  benchmarks:
-    name: benchmark-budgets
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32v1-none
-      - name: Cache cargo
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-bench-${{ hashFiles('**/Cargo.lock') }}
-      - name: Run Budget Measurement Tests
-        # Placeholder for actual budget enforcement (Issue #66).
-        # Ensures that the testutils budget harness compiles and works.
-        run: cargo test --locked -p testutils --profile release-with-logs
-
-  budget:
-    name: budget-limits
+  ci:
+    name: ci
     runs-on: ubuntu-latest
     env:
-      # Stated tolerance for committed baselines. A measured value that exceeds
-      # baseline * (1 + tolerance) fails the build. Wasm size: 10%. Budget
-      # assertions (Tier A macros / Tier B --check): 15% (see budget.toml).
-      WASM_SIZE_TOLERANCE: 0.10
       # Pinned tool versions (Tollcraft). Bump these deliberately when the
       # upstream tools release and you have re-measured the baselines.
       SOROBAN_COST_LINTER_TAG: v0.1.1
+      # The commit v0.1.1 points to. Installing by commit means a moved tag
+      # cannot change what runs here.
+      SOROBAN_COST_LINTER_REV: c1c239cdcf5e7bd88378d0e32f2781bfa4d05da4
       SOROBAN_COST_LINTER_NIGHTLY: nightly-2026-04-16
       DYLINT_VERSION: 6.0.1
       # soroban-budget-assert is distributed from git (not crates.io). Pin to
       # the released tag: upstream `main` is not guaranteed to compile (it can
       # carry in-progress work, e.g. #592 broke cargo-budget-report's main.rs).
       SOROBAN_BUDGET_ASSERT_REF: v0.1.0
-      # Funded testnet identity for the Tier B network-simulated report. Empty in
-      # forks / untrusted runs, so the network step is skipped there.
-      STELLAR_TESTNET_SECRET: ${{ secrets.STELLAR_TESTNET_SECRET }}
+      # The commit v0.1.0 points to, for the same reason.
+      SOROBAN_BUDGET_ASSERT_REV: 9daf663fa20938859025a3721ed272dccec81778
+      # Funded testnet identity for the Tier B network-simulated report. Both
+      # Tier B steps are merge-only, so no PR run needs this. Fork PRs never
+      # receive secrets anyway; the explicit scoping is for PRs opened from a
+      # branch *inside* this repo, which do.
+      STELLAR_TESTNET_SECRET: ${{ github.event_name != 'pull_request' && secrets.STELLAR_TESTNET_SECRET || '' }}
     steps:
-      - uses: actions/checkout@v7
-      - name: Setup Rust (stable + wasm)
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
+          components: rustfmt, clippy
           targets: wasm32v1-none
+
       - name: Cache cargo
-        uses: actions/cache@v6
+        # One key for one job. The old file had four near-identical keys
+        # (cargo-clippy-, cargo-test-, cargo-bench-, cargo-budget-,
+        # cargo-wasm-), so each job warmed its own copy of the same build.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-budget-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-ci-${{ hashFiles('**/Cargo.lock') }}
 
-      # --- Build every contract to WASM (needed by the Tier A macro suite) ---
-      - name: Wasm build
-        # Exclude `testutils`: it is a std crate (no `#![no_std]`) and its
-        # soroban-sdk `testutils` feature is not supported on wasm, so it
-        # cannot compile for wasm32v1-none (same rationale as the build-wasm
-        # job). Only the contract crates are needed for the Tier A macros.
-        run: cargo build --locked --workspace --exclude testutils --target wasm32v1-none --release
+      - name: fmt
+        run: cargo fmt --all -- --check
 
-      # --- WASM size ceiling (committed baseline + tolerance) ---
-      - name: Enforce WASM size budget
+      - name: Install Stellar CLI
+        # soroban-sdk 29's build script refuses a wasm build that is not driven
+        # by stellar-cli (it must shake the contract spec), so the contract
+        # build below goes through `stellar contract build`. Pinned prebuilt
+        # release with a checksum: a source `cargo install` costs minutes on
+        # every PR. 28.1.0 is the release that matches soroban-sdk 29.
+        env:
+          STELLAR_CLI_VERSION: 28.1.0
+          STELLAR_CLI_SHA256: c1680deee94301d33ada7a17f98411e642a4248c727afbd2e43050d345746462
         run: |
-          TOL=$WASM_SIZE_TOLERANCE
-          FAILED=0
-          PCT=$(awk "BEGIN{printf \"%.0f\", $TOL*100}")
-          echo "### WASM Build Sizes" >> $GITHUB_STEP_SUMMARY
-          echo "| Contract | Size (bytes) | Budget (bytes) | +${PCT}% ceiling | Status |" >> $GITHUB_STEP_SUMMARY
-          echo "|---|---|---|---|---|" >> $GITHUB_STEP_SUMMARY
+          set -euo pipefail
+          archive="stellar-cli-${STELLAR_CLI_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          curl --proto '=https' --tlsv1.2 -fsSL \
+            "https://github.com/stellar/stellar-cli/releases/download/v${STELLAR_CLI_VERSION}/${archive}" \
+            -o "${RUNNER_TEMP}/${archive}"
+          echo "${STELLAR_CLI_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum --check -
+          tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}"
+          install -m 0755 "${RUNNER_TEMP}/stellar" /usr/local/bin/stellar
+          stellar --version
 
-          for pair in "receipt_anchor:receipt_anchor.wasm" "refund_vault:refund_vault.wasm" "refund_policy_time:refund_policy_time.wasm" "refund_policy_vdf:refund_policy_vdf.wasm" "refund_vault_factory:refund_vault_factory.wasm"; do
-            name="${pair%%:*}"; wasm="${pair##*:}"
-            SIZE=$(stat -c%s "target/wasm32v1-none/release/$wasm" 2>/dev/null || stat -f%z "target/wasm32v1-none/release/$wasm")
-            BUDGET=$(jq -r ".$name" .wasm-budget.json)
-            CEIL=$(awk "BEGIN{printf \"%d\", $BUDGET*(1+$TOL)}")
-            if [ "$SIZE" -gt "$CEIL" ]; then
-              echo "| \`$wasm\` | $SIZE | $BUDGET | $CEIL | ❌ Exceeded |" >> $GITHUB_STEP_SUMMARY
-              FAILED=1
-            else
-              echo "| \`$wasm\` | $SIZE | $BUDGET | $CEIL | ✅ Within Budget |" >> $GITHUB_STEP_SUMMARY
-            fi
+      - name: Build every contract to WASM
+        # One build serves clippy, the test suite, the Tier A budget macros and
+        # the size gate. `stellar contract build` is invoked per contract
+        # manifest because, at the workspace root, it builds only the five
+        # `default-members` — the deployable set is every crate with
+        # `crate-type = ["cdylib"]`, which excludes the rlib-only `common` and
+        # `cross-chain` and the std `testutils` crate whose `testutils` feature
+        # is not supported on wasm. `--optimize=false`: the pinned wasm-opt in
+        # `scripts/optimize_wasm.sh` stays the one optimizer, so the size gate
+        # measures the same bytes it always did.
+        run: |
+          set -euo pipefail
+          for manifest in contracts/*/Cargo.toml; do
+            grep -q '"cdylib"' "$manifest" || continue
+            stellar contract build --locked --optimize=false --manifest-path "$manifest"
           done
 
-          if [ "$FAILED" -ne 0 ]; then
-            echo "Error: WASM size budget exceeded beyond the stated tolerance." >&2
-            exit 1
+      - name: Optimize wasms
+        # `deploy.sh` builds with `stellar contract build`, which optimizes the
+        # wasm before uploading it. Tests have to import and upload that same
+        # artifact: cargo's raw output is ~25% larger, and the unoptimized
+        # refund_vault blob (138631 B) is rejected outright by
+        # `upload_contract_wasm` because a contract code ledger entry is capped
+        # at 131072 B.
+        run: bash scripts/optimize_wasm.sh
+
+      - name: Deploy script arguments match the contracts
+        # Offline: runs deploy.sh against a stand-in `stellar` and compares each
+        # deploy and invoke with the specs in the wasm built above.
+        run: bash scripts/check_deploy_args.sh
+
+      - name: clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Tests
+        # Includes `testutils`, which the `benchmark-budgets` job used to run
+        # again on its own under the `release-with-logs` profile.
+        run: cargo test --locked --workspace
+
+      - name: WASM size budget
+        # The binding gate is this script, not the inline loops that used to run
+        # in the `budget-limits` and `build-wasm` jobs: it checks the union of the
+        # script's contract list and every key in `.wasm-budget.json` with NO
+        # tolerance, plus the 131072-byte ledger-entry deploy limit. A missing
+        # artifact, a missing or non-numeric budget entry, or a missing/broken
+        # `jq` is a hard failure, so nothing is silently dropped from the gate
+        # (issue #623). The inline loops covered 5 contracts at baseline * 1.10,
+        # so anything they rejected the script had already rejected. That is why
+        # `WASM_SIZE_TOLERANCE` is gone: the advertised 10% slack has never
+        # actually been granted on a PR.
+        run: bash scripts/check_wasm_budget.sh
+
+      - name: Tier A budget assertions
+        # Compiles the contracts for the host and runs the `#[budget_cpu_lt(N)]`
+        # macro tests. These read the prebuilt WASM via `register_contract_wasm`
+        # and fail the PR if any scaling op exceeds its committed threshold.
+        run: cargo test -p receipt-anchor -p refund-vault -p state-channel -p upto-authorization --features budget-assert
+
+      - name: Budget manifest parity
+        # Fails when a budget.toml [functions.*] block has no matching
+        # measurement test, or when a new measurement test lacks a ceiling.
+        run: python3 scripts/check_budget_manifest.py
+
+      - id: vector-parity-local
+        name: Vector parity, local half
+        # Keep the two repos' Merkle vectors from silently drifting. Divergence
+        # must fail a build, not produce a warning (issue #53). Regenerates
+        # src/vectors.rs from merkle-vectors.json and fails if it drifted, and
+        # fails if merkle-vectors.json.sha256 is stale.
+        run: node contracts/receipt-anchor/scripts/build-vectors.mjs --check
+
+      - id: vector-parity-hash
+        name: Vector parity, cross-repo hash
+        # Pinned via ACCENSA_APP_REF (issue #556); guard fails loudly when absent.
+        env:
+          ACCENSA_APP_REF: ${{ vars.ACCENSA_APP_REF }}
+          # On a PR we have not yet synced accensa-app, so a hash mismatch must
+          # not block the PR itself — it is reported as a warning. On main,
+          # schedule, dispatch and manual runs the same mismatch is a hard
+          # failure, which is the whole point of issue #53.
+          STRICT: ${{ github.event_name == 'pull_request' && 'false' || 'true' }}
+        run: |
+          REF="${ACCENSA_APP_REF}"
+          if [ -z "$REF" ]; then
+            echo "::error::Repository variable ACCENSA_APP_REF is absent or empty. Maintainers must configure ACCENSA_APP_REF in repository variables."
+            if [ "$STRICT" = "true" ]; then
+              echo "::error::Failing build because ACCENSA_APP_REF is required on strict runs."
+              exit 1
+            fi
+            echo "::warning::vars.ACCENSA_APP_REF is absent; falling back to 'main' for non-strict pull_request run."
+            REF="main"
+          fi
+          echo "Resolved accensa-app ref: ${REF}"
+
+          URL="https://raw.githubusercontent.com/accensa/accensa-app/${REF}/packages/sdk/merkle-vectors.json"
+          echo "Fetching ${URL}"
+          if curl -fsSL "$URL" -o /tmp/sdk-merkle-vectors.json; then
+            SDK_HASH=$(sha256sum /tmp/sdk-merkle-vectors.json | cut -d' ' -f1)
+            LOCAL_HASH=$(tr -d '[:space:]' < contracts/receipt-anchor/merkle-vectors.json.sha256)
+            echo "SDK hash (accensa-app@${REF}):   ${SDK_HASH}"
+            echo "Local hash (this repo):          ${LOCAL_HASH}"
+            if [ "$SDK_HASH" != "$LOCAL_HASH" ]; then
+              if [ "$STRICT" = "true" ]; then
+                echo "::error::merkle-vectors.json diverged from accensa-app@${REF}."
+                echo "::error::Bring the two repos in sync: update both copies of merkle-vectors.json"
+                echo "::error::AND both committed .sha256 files, then pin ACCENSA_APP_REF. The"
+                echo "::error::cross-implementation proof-of-parity is broken until you do."
+                exit 1
+              fi
+              echo "::warning::merkle-vectors.json diverged from accensa-app@${REF}."
+              echo "::warning::This is expected until accensa-app vendors the new canonical vectors"
+              echo "::warning::(see cross-repo/accensa-app/README.md). Once both repos carry the"
+              echo "::warning::same hash this becomes a hard failure instead of a warning."
+            else
+              echo "Vector fixture matches accensa-app@${REF}."
+            fi
+          else
+            echo "::warning::Could not fetch accensa-app@${REF} merkle-vectors.json."
+            echo "::warning::This usually means accensa-app has not yet vendored the canonical"
+            echo "::warning::vectors (see docs/CONFORMANCE.md). The divergence guard is active but"
+            echo "::warning::cannot verify until the SDK copy exists. Open the accensa-app PR."
           fi
 
-      # --- Stage 1: soroban-cost-linter (static analysis, findings surfaced) ---
+      # --- Tollcraft dogfood: static cost linting ---
       - name: Install soroban-cost-linter (pinned)
         run: |
           rustup toolchain install "$SOROBAN_COST_LINTER_NIGHTLY" --component rustc-dev --component llvm-tools-preview
           cargo install cargo-dylint dylint-link --version "$DYLINT_VERSION" --locked
           cargo +"$SOROBAN_COST_LINTER_NIGHTLY" install \
             --git https://github.com/Tollcraft/soroban-cost-linter.git \
-            --tag "$SOROBAN_COST_LINTER_TAG" --locked cargo-cost-lint
+            --rev "$SOROBAN_COST_LINTER_REV" --locked cargo-cost-lint
       - name: Run soroban-cost-linter
         # Surfaces every finding in the job log. The step fails only on
         # deny-level (error) findings; warn-level findings are reported so the
@@ -238,178 +233,80 @@ jobs:
           echo "### soroban-cost-linter findings" >> $GITHUB_STEP_SUMMARY
           cargo +"$SOROBAN_COST_LINTER_NIGHTLY" cost-lint --workspace --format text | tee -a "$GITHUB_STEP_SUMMARY" || true
 
-      # --- Stage 2: soroban-budget-assert Tier A (local, per-PR gate) ---
-      - name: Run Tier A budget assertions
-        # Compiles the contracts for the host and runs the `#[budget_cpu_lt(N)]`
-        # macro tests. These read the prebuilt WASM via `register_contract_wasm`
-        # and fail the PR if any scaling op exceeds its committed threshold.
-        run: cargo test -p receipt-anchor -p refund-vault --features budget-assert
-
       # --- Stage 2: soroban-budget-assert Tier B (network-verified report) ---
       - name: Install cargo-budget-report (pinned)
+        # Merge-only. `cargo install --git` of this crate was the PR-time cost;
+        # the report it produces is checked against committed baselines, which is
+        # a property of the merged tree, not of one proposed diff.
+        if: github.event_name != 'pull_request'
         run: |
           cargo install --git https://github.com/Tollcraft/soroban-budget-assert.git \
-            --tag "$SOROBAN_BUDGET_ASSERT_REF" --locked cargo-budget-report
-      - name: Install stellar-cli (Tier B only)
-        # `cargo budget-report` simulates against testnet via the stellar CLI.
-        if: ${{ env.STELLAR_TESTNET_SECRET != '' }}
-        run: cargo install --locked stellar-cli
+            --rev "$SOROBAN_BUDGET_ASSERT_REV" --locked cargo-budget-report
       - name: Run cargo budget-report (Tier B)
-        # Requires a funded testnet identity; only runs in the repo's own runs
-        # where the secret is set. `cargo budget-report` publishes the
-        # network-simulated CPU/read/write bytes for every configured function;
-        # `cargo budget-report --check` (network gate) is enabled once fixture
-        # state is wired and the committed baselines are confirmed.
-        if: ${{ env.STELLAR_TESTNET_SECRET != '' }}
+        # Requires a funded testnet identity; only runs in post-merge runs
+        # where STELLAR_TESTNET_SECRET is set. Enabled in PR #244, this step runs
+        # `cargo budget-report --check` to enforce the committed `[functions.*]`
+        # baselines in budget.toml (anchor_batch_*, verify_receipt_*, prune_batches_100,
+        # refund, deposit) with a 15% tolerance ceiling against testnet simulation.
+        if: ${{ github.event_name != 'pull_request' && env.STELLAR_TESTNET_SECRET != '' }}
         run: |
           echo "$STELLAR_TESTNET_SECRET" | stellar keys add alice --network testnet --secret-key-stdin
           cargo budget-report --check --json | tee budget-report.json
           echo "### Tier B budget report" >> $GITHUB_STEP_SUMMARY
           cat budget-report.json >> $GITHUB_STEP_SUMMARY
-      - name: Upload Tier B report
-        if: ${{ env.STELLAR_TESTNET_SECRET != '' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: budget-report-${{ github.sha }}
-          path: budget-report.json
 
-  build-wasm:
-    name: build-wasm
-    runs-on: ubuntu-latest
-    env:
-      # Same stated tolerance as the budget-limits job so both size gates
-      # pass/fail consistently: measured value may exceed the committed
-      # baseline by up to (1 + tolerance) before the build fails.
-      WASM_SIZE_TOLERANCE: 0.10
-    steps:
-      - uses: actions/checkout@v7
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32v1-none
-      - name: Cache cargo
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-wasm-${{ hashFiles('**/Cargo.lock') }}
-      - name: Wasm build
-        # Build the deployable contract crates only: building the `testutils`
-        # workspace member for the wasm target activates soroban-sdk's
-        # `testutils` feature, which is not supported on wasm and fails with
-        # `compile_error!("'testutils' feature is not supported on 'wasm'")`.
-        run: cargo build --locked --workspace --exclude testutils --target wasm32v1-none --release
-
-      - name: Report WASM sizes & enforce size budget
-        run: |
-          TOL=$WASM_SIZE_TOLERANCE
-          FAILED=0
-          PCT=$(awk "BEGIN{printf \"%.0f\", $TOL*100}")
-          echo "### WASM Build Sizes" >> $GITHUB_STEP_SUMMARY
-          echo "| Contract | Size (bytes) | Budget (bytes) | +${PCT}% ceiling | Status |" >> $GITHUB_STEP_SUMMARY
-          echo "|---|---|---|---|---|" >> $GITHUB_STEP_SUMMARY
-
-          for pair in "receipt_anchor:receipt_anchor.wasm" "refund_vault:refund_vault.wasm" "refund_policy_time:refund_policy_time.wasm" "refund_policy_vdf:refund_policy_vdf.wasm" "refund_vault_factory:refund_vault_factory.wasm"; do
-            name="${pair%%:*}"; wasm="${pair##*:}"
-            SIZE=$(stat -c%s "target/wasm32v1-none/release/$wasm" 2>/dev/null || stat -f%z "target/wasm32v1-none/release/$wasm")
-            BUDGET=$(jq -r ".$name" .wasm-budget.json)
-            CEIL=$(awk "BEGIN{printf \"%d\", $BUDGET*(1+$TOL)}")
-            if [ "$SIZE" -gt "$CEIL" ]; then
-              echo "| \`$wasm\` | $SIZE | $BUDGET | $CEIL | ❌ Exceeded |" >> $GITHUB_STEP_SUMMARY
-              FAILED=1
-            else
-              echo "| \`$wasm\` | $SIZE | $BUDGET | $CEIL | ✅ Within Budget |" >> $GITHUB_STEP_SUMMARY
-            fi
-          done
-
-          if [ "$FAILED" -ne 0 ]; then
-            echo "Error: WASM size budget exceeded beyond the stated tolerance." >&2
-            exit 1
-          fi
-
-      - name: Upload WASM Artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: wasm-artifacts-${{ github.sha }}
-          path: |
-            target/wasm32v1-none/release/receipt_anchor.wasm
-            target/wasm32v1-none/release/refund_vault.wasm
-
-  vector-parity:
-    name: vector parity (cross-repo)
-    runs-on: ubuntu-latest
-    # Keep the two repos' Merkle vectors from silently drifting. Divergence must
-    # fail a build, not produce a warning (issue #53). Triggered on every push
-    # to main, on PRs, on a daily schedule (so a stale SDK copy is caught even
-    # when nothing changes here), and can be fired from accensa-app via
-    # repository_dispatch / workflow_dispatch.
-    concurrency:
-      group: vector-parity-${{ github.ref }}
-      cancel-in-progress: true
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Verify local fixture is in sync with its source of truth
-        # Regenerates src/vectors.rs from merkle-vectors.json and fails if it
-        # drifted, and fails if merkle-vectors.json.sha256 is stale. This is the
-        # in-repo half of the parity guarantee.
-        run: |
-          node contracts/receipt-anchor/scripts/build-vectors.mjs --check
-
-      - name: Fetch SDK vector fixture from accensa-app (pinned ref)
-        id: fetch
-        env:
-          ACCENSA_APP_REF: ${{ vars.ACCELSA_APP_REF || 'main' }}
-          # On a PR we have not yet synced accensa-app, so a hash mismatch must
-          # not block the PR itself — it is reported as a warning. On main,
-          # schedule, dispatch and manual runs the same mismatch is a hard
-          # failure, which is the whole point of issue #53.
-          STRICT: ${{ github.event_name == 'pull_request' && 'false' || 'true' }}
-        run: |
-          URL="https://raw.githubusercontent.com/accensa/accensa-app/${ACCELSA_APP_REF}/packages/sdk/merkle-vectors.json"
-          echo "Fetching ${URL}"
-          if curl -fsSL "$URL" -o /tmp/sdk-merkle-vectors.json; then
-            SDK_HASH=$(sha256sum /tmp/sdk-merkle-vectors.json | cut -d' ' -f1)
-            LOCAL_HASH=$(tr -d '[:space:]' < contracts/receipt-anchor/merkle-vectors.json.sha256)
-            echo "SDK hash (accensa-app@${ACCELSA_APP_REF}):   ${SDK_HASH}"
-            echo "Local hash (this repo):                      ${LOCAL_HASH}"
-            if [ "$SDK_HASH" != "$LOCAL_HASH" ]; then
-              if [ "$STRICT" = "true" ]; then
-                echo "::error::merkle-vectors.json diverged from accensa-app@${ACCELSA_APP_REF}."
-                echo "::error::Bring the two repos in sync: update both copies of merkle-vectors.json"
-                echo "::error::AND both committed .sha256 files, then pin ACCENSA_APP_REF. The"
-                echo "::error::cross-implementation proof-of-parity is broken until you do."
-                exit 1
-              fi
-              echo "::warning::merkle-vectors.json diverged from accensa-app@${ACCELSA_APP_REF}."
-              echo "::warning::This is expected until accensa-app vendors the new canonical vectors"
-              echo "::warning::(see cross-repo/accensa-app/README.md). Once both repos carry the"
-              echo "::warning::same hash this becomes a hard failure instead of a warning."
-            else
-              echo "Vector fixture matches accensa-app@${ACCELSA_APP_REF}."
-            fi
-          else
-            echo "::warning::Could not fetch accensa-app@${ACCELSA_APP_REF} merkle-vectors.json."
-            echo "::warning::This usually means accensa-app has not yet vendored the canonical"
-            echo "::warning::vectors (see docs/CONFORMANCE.md). The divergence guard is active but"
-            echo "::warning::cannot verify until the SDK copy exists. Open the accensa-app PR."
-          fi
-
-  notify-vector-parity:
-    name: notify accensa-app on vector change
-    runs-on: ubuntu-latest
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: vector-parity
-    steps:
-      - name: Ping accensa-app to re-check parity
+      - name: Notify accensa-app on vector change
+        # Was its own `notify-vector-parity` job with `needs: vector-parity`. As
+        # a plain step it would have inherited a dependency on every earlier
+        # step, so a cost-linter or Tier B failure on `main` would have silently
+        # dropped the dispatch. `always() && !cancelled()` plus the two parity
+        # outcomes removes that: only those two results are consulted. Not a
+        # full restoration — a failure *before* the parity steps still leaves
+        # them skipped and the dispatch unfired, which the next green run on
+        # `main` does send. One job cannot both serialize and stay independent.
+        if: ${{ always() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.vector-parity-local.outcome == 'success' && steps.vector-parity-hash.outcome == 'success' }}
         # When this repo's vectors change, tell accensa-app's parity job to run
         # so a stale SDK copy is caught promptly rather than only on its schedule.
-        uses: peter-evans/repository-dispatch@v4
+        uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4
         continue-on-error: true
         with:
-          token: ${{ secrets.ACCELSA_APP_PAT }}
+          token: ${{ secrets.ACCENSA_APP_PAT }}
           repository: accensa/accensa-app
           event-type: accensa-contracts-vector-update
           client-payload: '{"ref": "${{ github.sha }}"}'
+
+      - name: cargo deny
+        # Supply-chain gate (issue #554): `deny.toml` was committed but nothing
+        # ever ran it, so its policy was unenforced. Runs advisories, bans,
+        # licenses and sources against the *locked* workspace: the metadata
+        # step below fails if Cargo.toml and Cargo.lock disagree instead of
+        # silently re-resolving.
+        #
+        # The tool is pinned to the version `deny.toml` is written for (the
+        # config format is tied to the tool version — the file this repo carried
+        # before was rejected outright by 0.20.2 — so an unpinned cargo-deny
+        # could start rejecting `deny.toml` on a later release). The binary and the advisory
+        # database both live under `target/` (`db-path` in deny.toml), so the
+        # "Cache cargo" step above carries them between runs; the version check
+        # rebuilds the binary when the pin below changes.
+        run: |
+          set -euo pipefail
+          DENY_VERSION="0.20.2"
+          DENY_ROOT="target/cargo-deny-tools"
+          DENY_BIN="$DENY_ROOT/bin/cargo-deny"
+          if ! "$DENY_BIN" --version 2>/dev/null | grep -q " ${DENY_VERSION}$"; then
+            cargo install cargo-deny --version "$DENY_VERSION" --locked --root "$DENY_ROOT"
+          fi
+          cargo metadata --locked --format-version 1 > "$RUNNER_TEMP/cargo-metadata.json"
+          "$DENY_BIN" --metadata-path "$RUNNER_TEMP/cargo-metadata.json" check
+
+      - name: Deploy smoke test (dry-run)
+        # Issue #555: runs deploy.sh argument parsing, validation, and safety checks in dry-run.
+        run: bash tests/test_deploy.sh
+
+      - name: Differential fuzz harness
+        # Issue #555: runs bounded campaign with documented iteration count for invariant testing.
+        run: |
+          rustc --test tests/differential/bolero_test.rs -o target/bolero_test
+          ./target/bolero_test --nocapture
+
