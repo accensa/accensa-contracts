@@ -199,8 +199,8 @@ impl CrossChainBridge {
         if parsed.guardian_set_index != active_index {
             return Err(Error::Unauthorized);
         }
-        let guardian_set = Self::get_guardian_set(env.clone(), active_index)
-            .ok_or(Error::RootNotFound)?;
+        let guardian_set =
+            Self::get_guardian_set(env.clone(), active_index).ok_or(Error::RootNotFound)?;
         let digest = wormhole::hash_vaa_body(&env, &parsed.body_bytes);
         let consumed_key = DataKey::ConsumedVaa(digest);
         if env.storage().persistent().has(&consumed_key) {
@@ -211,7 +211,9 @@ impl CrossChainBridge {
         }
         wormhole::verify_vaa(&env, &parsed, &guardian_set)?;
         env.storage().persistent().set(&consumed_key, &true);
-        env.storage().persistent().extend_ttl(&consumed_key, 100, 518_400);
+        env.storage()
+            .persistent()
+            .extend_ttl(&consumed_key, 100, 518_400);
         Ok(parsed.body)
     }
 
