@@ -9,8 +9,15 @@
 //!
 //! - **Indexes.** [`BorrowIndex`](DataKey::BorrowIndex) and
 //!   [`SupplyIndex`](DataKey::SupplyIndex) start at
-//!   [`interest::PRECISION`] (1.0) and compound continuously via
-//!   [`interest::accrue_interest`] / [`interest::accrue_supply`].
+//!   [`interest::PRECISION`] (1.0). Each accrual applies
+//!   `index * (PRECISION + rate * dt) / PRECISION` once, where `dt` is the
+//!   time since the previous accrual
+//!   ([`interest::accrue_interest`] / [`interest::accrue_supply`]).
+//!   Interest is therefore simple between accruals and compounds once per
+//!   interaction, not continuously. Touch frequency does change the index:
+//!   for the same rate and elapsed time, a pool accrued more often ends
+//!   higher (bounded above by continuous compounding), apart from integer
+//!   truncation.
 //! - **Per-user checkpoints.** [`UserInfo`] stores the indexes at the user's
 //!   last interaction; accrued interest is folded into `supplied` /
 //!   `borrowed` on the next deposit, withdraw, borrow or repay.
@@ -285,7 +292,7 @@ fn accrue_internal(env: &Env) -> Result<(), Error> {
 
     if dt > 0 && (t_supplied > 0 || t_borrowed > 0) {
         let util = utilization_ratio(t_borrowed, t_supplied);
-        let br = borrow_rate(util);
+        let br = borrow_rate(util)?;
         let sr = supply_rate(br, util);
         let new_b_idx = accrue_interest(b_idx, br, dt)?;
         let new_s_idx = accrue_supply(s_idx, sr, dt)?;

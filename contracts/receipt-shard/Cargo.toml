@@ -28,7 +28,7 @@ soroban-sdk = { workspace = true }
 # optional, gated by the `budget-assert` feature; it never links into a real
 # (non-test) build. Pinned to the url+rev resolved in Cargo.lock (branch
 # `main`), the same source `receipt-anchor` and `refund-policy-vdf` use.
-budget_macros = { git = "https://github.com/Tollcraft/soroban-budget-assert.git", branch = "main", package = "budget-macros", optional = true }
+budget_macros = { git = "https://github.com/Tollcraft/soroban-budget-assert.git", rev = "35631424f88d44053f0af9fa1ad09a8a062af956", package = "budget-macros", optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 soroban-sdk = { workspace = true, features = ["testutils"] }
