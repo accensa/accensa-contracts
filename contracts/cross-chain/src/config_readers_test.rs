@@ -77,12 +77,73 @@ fn config_getters_are_unset_before_initialize() {
         Err(Ok(Error::NotInitialized)),
         "get_destination_chain_id must report NotInitialized before initialize"
     );
+    assert_eq!(
+        client.try_get_next_sequence(),
+        Err(Ok(Error::NotInitialized)),
+        "get_next_sequence must report NotInitialized before initialize, not default to 1"
+    );
     // Uninitialized peer store simply has no bindings.
     let p = peer(&env, 9);
     assert!(!client.is_trusted_peer(&p.chain_id, &p.sender));
 }
 
 // ── Initialized reads and rebinds ────────────────────────────────────────
+
+#[test]
+fn next_sequence_is_unset_before_initialize_and_starts_at_one_after() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let id = env.register(CrossChainBridge, ());
+    let client = CrossChainBridgeClient::new(&env, &id);
+
+    assert_eq!(
+        client.try_get_next_sequence(),
+        Err(Ok(Error::NotInitialized)),
+        "before initialize the getter must say NotInitialized"
+    );
+
+    let admin = Address::generate(&env);
+    let token = Address::generate(&env);
+    client.initialize(&admin, &token, &1);
+
+    assert_eq!(
+        client.try_get_next_sequence(),
+        Ok(Ok(1)),
+        "after initialize the getter must report the first sequence, 1"
+    );
+    assert_eq!(client.get_next_sequence(), 1);
+}
+
+#[test]
+fn withdraw_before_initialize_fails_without_burning_tokens() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let id = env.register(CrossChainBridge, ());
+    let client = CrossChainBridgeClient::new(&env, &id);
+
+    let merchant = Address::generate(&env);
+    let token_admin = Address::generate(&env);
+    let token_id = env.register_stellar_asset_contract_v2(token_admin);
+    let token_addr = token_id.address();
+    soroban_sdk::token::StellarAssetClient::new(&env, &token_addr).mint(&merchant, &100);
+    let evm_recipient: BytesN<20> = BytesN::from_array(&env, &[0xaa; 20]);
+
+    assert_eq!(
+        client.try_withdraw_to_evm(&merchant, &evm_recipient, &50),
+        Err(Ok(Error::NotInitialized)),
+        "a withdrawal on an uninitialized bridge must fail before moving funds"
+    );
+    assert_eq!(
+        soroban_sdk::token::Client::new(&env, &token_addr).balance(&merchant),
+        100,
+        "no tokens were burned"
+    );
+    assert_eq!(
+        client.try_get_next_sequence(),
+        Err(Ok(Error::NotInitialized)),
+        "no sequence was issued"
+    );
+}
 
 #[test]
 fn config_getters_read_the_written_values_and_follow_rebinds() {

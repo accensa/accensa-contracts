@@ -24,6 +24,7 @@
 //! charged to *each* of them, so no signer can exceed its own quota by
 //! co-signing with another.
 
+use accensa_common::storage::extend_instance_ttl_default;
 use soroban_sdk::{
     auth::{Context, ContractContext},
     contractevent, contracttype, symbol_short, Address, Env, Map, TryFromVal, Vec,
@@ -82,6 +83,7 @@ pub fn set_daily_limit(env: &Env, token: Address, limit: i128) -> Result<(), Err
     } else {
         env.storage().instance().set(&key, &limit);
     }
+    extend_instance_ttl_default(env);
     DailyLimitSet { token, limit }.publish(env);
     Ok(())
 }
@@ -197,6 +199,7 @@ pub(crate) fn authorize_within_limits(
                 .remove(&DataKey::Spending(signer, token.clone()));
         }
     }
+    extend_instance_ttl_default(env);
     Ok(())
 }
 
@@ -205,6 +208,7 @@ mod tests {
     use super::WINDOW_SECONDS;
     use crate::testutils::make_auth_entry_with_nonce;
     use crate::{Error, MultisigAccount, MultisigAccountClient};
+    use accensa_common::storage::{DEFAULT_TTL_BUMP, DEFAULT_TTL_LOW_WATER};
     use soroban_sdk::{
         testutils::{storage::Instance as _, Address as _, Events as _, Ledger as _},
         token::{StellarAssetClient, TokenClient},
@@ -489,6 +493,59 @@ mod tests {
             ]
         );
         assert_eq!(fx.client().get_daily_limit(&fx.token), 0);
+    }
+
+    #[test]
+    fn set_daily_limit_extends_the_instance_ttl() {
+        let fx = setup();
+        let fresh = fx
+            .env
+            .as_contract(&fx.account, || fx.env.storage().instance().get_ttl());
+        let aged_ledger = fx.env.ledger().sequence() + fresh - DEFAULT_TTL_LOW_WATER;
+        fx.env
+            .ledger()
+            .with_mut(|l| l.sequence_number = aged_ledger);
+        let before = fx
+            .env
+            .as_contract(&fx.account, || fx.env.storage().instance().get_ttl());
+        assert!(
+            before <= DEFAULT_TTL_LOW_WATER,
+            "instance TTL ({before}) must be at or below the low-water mark"
+        );
+
+        fx.env.mock_all_auths();
+        fx.client().set_daily_limit(&fx.token, &LIMIT);
+
+        let after = fx
+            .env
+            .as_contract(&fx.account, || fx.env.storage().instance().get_ttl());
+        assert_eq!(after, DEFAULT_TTL_BUMP);
+    }
+
+    #[test]
+    fn authorize_within_limits_extends_the_instance_ttl_after_a_spend() {
+        let fx = setup();
+        let fresh = fx
+            .env
+            .as_contract(&fx.account, || fx.env.storage().instance().get_ttl());
+        let aged_ledger = fx.env.ledger().sequence() + fresh - DEFAULT_TTL_LOW_WATER;
+        fx.env
+            .ledger()
+            .with_mut(|l| l.sequence_number = aged_ledger);
+        let before = fx
+            .env
+            .as_contract(&fx.account, || fx.env.storage().instance().get_ttl());
+        assert!(
+            before <= DEFAULT_TTL_LOW_WATER,
+            "instance TTL ({before}) must be at or below the low-water mark"
+        );
+
+        assert!(fx.transfer(core::slice::from_ref(&fx.s1), 400));
+
+        let after = fx
+            .env
+            .as_contract(&fx.account, || fx.env.storage().instance().get_ttl());
+        assert_eq!(after, DEFAULT_TTL_BUMP);
     }
 
     #[test]
