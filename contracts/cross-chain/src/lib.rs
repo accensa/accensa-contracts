@@ -202,7 +202,7 @@ impl CrossChainBridge {
         let guardian_set =
             Self::get_guardian_set(env.clone(), active_index).ok_or(Error::RootNotFound)?;
         let digest = wormhole::hash_vaa_body(&env, &parsed.body_bytes);
-        let consumed_key = DataKey::ConsumedVaa(digest);
+        let consumed_key = DataKey::ConsumedVaa(digest.into());
         if env.storage().persistent().has(&consumed_key) {
             env.storage()
                 .persistent()
