@@ -15,7 +15,9 @@
 //!   `prune_expired_receipts`). Re-anchoring an existing `batch_id` replaces
 //!   its contribution instead of double counting.
 //! - `total_leaves`: Lifetime number of leaves introduced into this shard;
-//     never decreases. Both newly anchored and migrated records contribute.
+//!   never decreases. Both newly anchored and migrated records contribute.
+//!   A replacement adds only the leaves it has beyond the record it
+//!   overwrites, so a same-size or smaller replacement adds nothing.
 //! - `high_water`: one past the highest `batch_id` anchored so far (`0`
 //!   before the first anchor, reported as `start`).
 //! - `max_batch_count`: the largest leaf count of any batch ever anchored,
@@ -53,7 +55,10 @@ pub struct ShardDiagnostics {
     pub active_dispute_count: u64,
     /// Deepest Merkle tree ever anchored here, `⌈log₂(max batch count)⌉`.
     pub max_merkle_depth: u32,
-    /// Persistent storage entries the shard is paying rent for.
+    /// Storage entries the shard pays rent for: one persistent entry per live
+    /// batch, plus the contract instance entry, which holds every instance key
+    /// (range, pruning cursor, counters, bounties). The shared WASM code entry
+    /// is not counted.
     pub storage_entries: u64,
     /// `true` when every internal invariant holds (see
     /// [`ReceiptShard::get_shard_diagnostics`]).
@@ -102,12 +107,18 @@ pub fn merkle_depth(count: u32) -> u32 {
 /// record it overwrote, if any.
 pub(crate) fn record_anchor(env: &Env, batch_id: u64, previous: Option<&BatchRecord>, count: u32) {
     let mut stats = load(env);
-    match previous {
-        Some(old) => stats.live_leaves = stats.live_leaves.saturating_sub(old.count as u64),
-        None => stats.live_batches += 1,
-    }
+    let replaced = match previous {
+        Some(old) => {
+            stats.live_leaves = stats.live_leaves.saturating_sub(old.count as u64);
+            old.count
+        }
+        None => {
+            stats.live_batches += 1;
+            0
+        }
+    };
     stats.live_leaves += count as u64;
-    stats.total_leaves += count as u64;
+    stats.total_leaves += count.saturating_sub(replaced) as u64;
     stats.high_water = stats.high_water.max(batch_id + 1);
     stats.max_batch_count = stats.max_batch_count.max(count);
     store(env, &stats);
@@ -247,7 +258,7 @@ impl ReceiptShard {
             total_leaves,
             active_dispute_count,
             max_merkle_depth,
-            storage_entries: live_batches,
+            storage_entries: live_batches.saturating_add(1),
             consistent,
         })
     }

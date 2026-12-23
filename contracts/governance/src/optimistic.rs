@@ -31,6 +31,10 @@
 //! - **Once**: an executed proposal can never execute again
 //!   ([`Error::AlreadyExecuted`]); a member vetoes a given proposal once
 //!   ([`Error::AlreadyVetoed`]).
+//! - **Target**: a target may be any deployed contract except the governance
+//!   contract itself. A self-call would run as the governance contract and
+//!   pass its `current_contract_address().require_auth()` gates without a
+//!   vote, so `submit` refuses it with [`Error::InvalidTarget`].
 
 use soroban_sdk::{contractevent, contracttype, Address, Env, Symbol, Val, Vec};
 
@@ -122,8 +126,10 @@ pub struct OptimisticExecutedEvent {
 /// Queue a new optimistic proposal for `target.function(args)` and return its
 /// freshly allocated id.
 ///
-/// Pre-conditions: `proposer`'s authorization, and non-zero quadratic weight —
-/// `Error::NotAMember` when `quadratic_weight(env, proposer)` is `0`. On
+/// Pre-conditions: `proposer`'s authorization, non-zero quadratic weight —
+/// `Error::NotAMember` when `quadratic_weight(env, proposer)` is `0` — and a
+/// `target` other than this contract — `Error::InvalidTarget` when `target` is
+/// `env.current_contract_address()`, refused before any id is allocated. On
 /// success the proposal opens an `OPTIMISTIC_CHALLENGE_WINDOW`-ledger challenge
 /// window, is persisted with `veto_weight` `0` and neither executed nor vetoed,
 /// and emits [`OptimisticQueuedEvent`].
@@ -137,6 +143,12 @@ pub(crate) fn submit(
     proposer.require_auth();
     if quadratic_weight(env, proposer) == 0 {
         return Err(Error::NotAMember);
+    }
+    // A self-call runs as the governance contract, so its
+    // `current_contract_address().require_auth()` gates would pass without a
+    // vote. Refuse it before storing the proposal.
+    if *target == env.current_contract_address() {
+        return Err(Error::InvalidTarget);
     }
 
     let id: u64 = env
@@ -536,6 +548,24 @@ mod tests {
             h.gov.try_get_optimistic_proposal(&999),
             Err(Ok(Error::OptimisticNotFound))
         );
+    }
+
+    #[test]
+    fn submit_refuses_governance_self_target() {
+        let h = setup();
+        let gov_addr = h.gov.address.clone();
+        let function = Symbol::new(&h.env, "set_treasury_token");
+        let args = Vec::from_array(&h.env, [h.target.into_val(&h.env)]);
+
+        assert_eq!(
+            h.gov
+                .try_optimistic_submit(&h.m1, &gov_addr, &function, &args),
+            Err(Ok(Error::InvalidTarget))
+        );
+        // Nothing was stored: the next id is still 1.
+        let (target, function, args) = set_value_call(&h.env, &h.target, 1);
+        let id = h.gov.optimistic_submit(&h.m1, &target, &function, &args);
+        assert_eq!(id, 1);
     }
 
     #[test]

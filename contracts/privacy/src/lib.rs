@@ -10,8 +10,15 @@
 //!
 //! # Model
 //!
-//! - **Commitment.** `sha256(value || blinding)` — a hash-based stand-in for
-//!   a real Pedersen commitment, since Soroban has no curve ops.
+//! - **Commitment.** `sha256(value || blinding)`. Soroban does expose BN254
+//!   curve operations (`g1_add`, `g1_mul`, `pairing_check`, ...) and
+//!   [`stealth`] uses them, so the hash is a choice, not a platform limit. A
+//!   curve commitment `v*G + b*H` only pays off if a real Groth16 circuit
+//!   proves its opening, and that needs a second generator `H` whose discrete
+//!   log is unknown plus a verifying key from a real trusted setup; neither
+//!   exists here (the Groth16 check below is structural). The hash binds by
+//!   collision resistance and hides only as far as the blinding is
+//!   unpredictable; unlike a Pedersen commitment it is not homomorphic.
 //! - **Groth16.** Structural verification only (IC count, non-empty
 //!   well-sized points, no forged zeros), mirroring
 //!   `receipt-anchor/src/zk_verifier.rs`.

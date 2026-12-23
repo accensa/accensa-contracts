@@ -530,3 +530,48 @@ fn only_the_receiver_can_set_the_bounty() {
     s.env.set_auths(&[]);
     s.client.set_watchtower_bounty(&id, &1_000);
 }
+
+#[test]
+fn mutual_close_is_refused_while_a_hop_is_pending() {
+    let s = setup();
+    let id = s.open();
+    let hash = BytesN::from_array(&s.env, &[9u8; 32]);
+    let htlc_id = s.client.add_htlc(&id, &hash, &250, &50, &None);
+    let state = s.final_state(id, 700, 300);
+    let sender_sig = s.sign(&s.sender_sk, &state);
+    let receiver_sig = s.sign(&s.receiver_sk, &state);
+
+    assert_eq!(
+        s.client
+            .try_mutual_close(&state, &sender_sig, &receiver_sig),
+        Err(Ok(Error::InsufficientChannelBalance))
+    );
+    assert_eq!(s.balance(&s.contract), DEPOSIT);
+    assert_eq!(s.balance(&s.receiver), 0);
+
+    // Once the hop times out and is refunded, the same close settles.
+    s.env.ledger().with_mut(|l| l.sequence_number += 51);
+    s.client.refund_htlc(&id, &htlc_id);
+    s.client.mutual_close(&state, &sender_sig, &receiver_sig);
+    assert_eq!(s.balance(&s.receiver), 700);
+    assert_eq!(s.balance(&s.sender), 300);
+}
+
+#[test]
+fn mutual_close_is_refused_while_a_hashlock_payment_is_pending() {
+    let s = setup();
+    let id = s.open();
+    let hash = BytesN::from_array(&s.env, &[9u8; 32]);
+    s.client.add_hashlock_payment(&id, &hash, &250);
+    let state = s.final_state(id, 700, 300);
+
+    assert_eq!(
+        s.client.try_mutual_close(
+            &state,
+            &s.sign(&s.sender_sk, &state),
+            &s.sign(&s.receiver_sk, &state),
+        ),
+        Err(Ok(Error::InsufficientChannelBalance))
+    );
+    assert_eq!(s.balance(&s.contract), DEPOSIT);
+}

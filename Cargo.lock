@@ -10,15 +10,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cross-chain"
-version = "0.1.0"
-dependencies = [
- "accensa-common",
- "k256",
- "soroban-sdk",
-]
-
-[[package]]
 name = "accensa-insurance"
 version = "0.1.0"
 dependencies = [
@@ -342,7 +333,7 @@ dependencies = [
 [[package]]
 name = "budget-macros"
 version = "0.1.0"
-source = "git+https://github.com/Tollcraft/soroban-budget-assert.git?branch=main#35631424f88d44053f0af9fa1ad09a8a062af956"
+source = "git+https://github.com/Tollcraft/soroban-budget-assert.git?rev=35631424f88d44053f0af9fa1ad09a8a062af956#35631424f88d44053f0af9fa1ad09a8a062af956"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -503,6 +494,15 @@ dependencies = [
  "serde",
  "serde_derive",
  "serde_json",
+]
+
+[[package]]
+name = "cross-chain"
+version = "0.1.0"
+dependencies = [
+ "accensa-common",
+ "k256",
+ "soroban-sdk",
 ]
 
 [[package]]

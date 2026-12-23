@@ -27,7 +27,7 @@ accensa-common = { workspace = true }
 # by the `#[cfg(test)]`-gated `budget_test` module. Cargo does not allow
 # optional *dev*-dependencies, so this lives here, optional, gated by the
 # `budget-assert` feature; it never links into a real (non-test) build.
-budget_macros = { git = "https://github.com/Tollcraft/soroban-budget-assert.git", branch = "main", package = "budget-macros", optional = true }
+budget_macros = { git = "https://github.com/Tollcraft/soroban-budget-assert.git", rev = "35631424f88d44053f0af9fa1ad09a8a062af956", package = "budget-macros", optional = true }
 
 [dev-dependencies]
 soroban-sdk = { workspace = true, features = ["testutils"] }
