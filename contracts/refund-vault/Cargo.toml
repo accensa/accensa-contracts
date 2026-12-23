@@ -29,7 +29,7 @@ accensa-common = { workspace = true }
 # Pinned to the url+rev resolved in Cargo.lock; the macros read
 # `env.cost_estimate().budget()` on the WASM-mode estimate and fail the test
 # if the pinned limit is exceeded.
-budget_macros = { git = "https://github.com/Tollcraft/soroban-budget-assert.git", branch = "main", package = "budget-macros", optional = true }
+budget_macros = { git = "https://github.com/Tollcraft/soroban-budget-assert.git", rev = "35631424f88d44053f0af9fa1ad09a8a062af956", package = "budget-macros", optional = true }
 
 [dev-dependencies]
 multisig-account = { path = "../multisig-account", features = ["testutils"] }

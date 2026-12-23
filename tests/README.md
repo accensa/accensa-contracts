@@ -4,7 +4,7 @@ This directory contains test suites and verification harnesses that validate dep
 
 ## Deploy Smoke Test (`tests/test_deploy.sh`)
 
-Exercises the argument parsing, environment validation, pubnet safety protections, and SHA-256 hash helpers of `deploy.sh` in dry-run mode using mocked `git` and `stellar` binaries. It ensures the deployment pipeline validates configurations without communicating with real networks or spending funds.
+The smoke test extracts functions from `deploy.sh` and calls them directly. It tests argument parsing with `parse_args`, pubnet safety checks with `validate_pubnet`, and file hashing with `sha256_of`. The harness uses mock `git`, `stellar`, and `curl` commands, so it makes no network calls and deploys no contracts.
 
 ### Running Locally
 
