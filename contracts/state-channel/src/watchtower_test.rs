@@ -134,7 +134,7 @@ fn watchtower_counter_evidence_resets_dispute_window_and_rejects_bad_signature()
         s.client.try_watchtower_counter_evidence(
             &channel_id,
             &fresher,
-            &BytesN::from_array(&s.env, &[0; 64]),
+            &s.sign(channel_id, 3, 501),
             &watchtower,
         ),
         Err(Ok(Error::InvalidSignature))
