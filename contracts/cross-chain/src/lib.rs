@@ -38,6 +38,8 @@ pub enum DataKey {
     Paused,
     GuardianSet(u32),
     CurrentGuardianSetIndex,
+    /// Persistent digest of a VAA body accepted by `verify_and_parse_vaa`.
+    ConsumedVaa(BytesN<32>),
     /// Instance: the admin-configured LayerZero endpoint allowed to deliver
     /// packets to `lz_receive` (issue #455).
     LzEndpoint,
@@ -193,9 +195,23 @@ impl CrossChainBridge {
     /// Verify a Wormhole VAA and extract its cross-chain payload.
     pub fn verify_and_parse_vaa(env: Env, vaa_bytes: Bytes) -> Result<VaaBody, Error> {
         let parsed = wormhole::parse_vaa(&env, &vaa_bytes)?;
-        let guardian_set = Self::get_guardian_set(env.clone(), parsed.guardian_set_index)
+        let active_index = Self::get_current_guardian_set_index(env.clone());
+        if parsed.guardian_set_index != active_index {
+            return Err(Error::Unauthorized);
+        }
+        let guardian_set = Self::get_guardian_set(env.clone(), active_index)
             .ok_or(Error::RootNotFound)?;
+        let digest = wormhole::hash_vaa_body(&env, &parsed.body_bytes);
+        let consumed_key = DataKey::ConsumedVaa(digest.clone());
+        if env.storage().persistent().has(&consumed_key) {
+            env.storage()
+                .persistent()
+                .extend_ttl(&consumed_key, 100, 518_400);
+            return Err(Error::StaleState);
+        }
         wormhole::verify_vaa(&env, &parsed, &guardian_set)?;
+        env.storage().persistent().set(&consumed_key, &true);
+        env.storage().persistent().extend_ttl(&consumed_key, 100, 518_400);
         Ok(parsed.body)
     }
 

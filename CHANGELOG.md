@@ -9,6 +9,12 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
+- **`state-channel` (issues #1008, #1013):** add regression coverage for watchtower counter-evidence, including invalid signatures, dispute-window reset, defender recording, and challenge-period clamping in stored channels and `ChannelOpened` events. No contract behavior change.
+
+- **`cross-chain` (issue #1219):** VAA verification now requires the active guardian-set index and persists each accepted body digest to reject replays (`Error::StaleState`), with a 518,400-ledger TTL extended when a digest is found or stored.
+
+- **`state-channel` docs (issue #1160):** restore the em dash and right arrow in the nonce-window comments. No behavior change.
+
 - **CI / supply chain:** Third-party GitHub Actions are pinned to commit SHAs, the optional `budget_macros` dependency is pinned to a fixed `rev` instead of soroban-budget-assert's `main` branch, and the cost-linter and budget-report CI installs use the exact commit their release tag points to. No build output changes; `Cargo.lock` keeps the same `budget_macros` commit.
 
 - **`receipt-anchor` (issue #1128):** The always-on receipt event schema test (`event_specs.rs`) now actually asserts the canonical `(receipt, action, anchor_id)` topic tuple and the full typed data map for both the `anchor` and `prune` events, and is wired into the test build. It previously asserted nothing and was never compiled.

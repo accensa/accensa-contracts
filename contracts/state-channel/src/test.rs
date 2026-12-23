@@ -5,8 +5,9 @@ extern crate std;
 use super::*;
 use ed25519_dalek::{Signer, SigningKey, SECRET_KEY_LENGTH};
 use soroban_sdk::{
-    testutils::{Address as _, Ledger},
+    testutils::{Address as _, Events as _, Ledger},
     token::StellarAssetClient,
+    xdr::ToXdr,
     Address, BytesN, Env,
 };
 
@@ -172,6 +173,37 @@ fn test_open_channel_capped_challenge_period() {
     let channel_id = make_channel(&env, &client, &sender, &receiver, &pk, 1000, 99999);
     let ch = client.get_channel(&channel_id);
     assert_eq!(ch.challenge_period, MAX_CHALLENGE_PERIOD);
+}
+
+#[test]
+fn test_open_channel_clamps_period_in_storage_and_event() {
+    let (env, sender, receiver, token, sk) = setup();
+    let contract = env.register(StateChannel, ());
+    let client = StateChannelClient::new(&env, &contract);
+    client.initialize(&token);
+    let pk = pubkey_from_signing_key(&env, &sk);
+
+    for (requested, expected) in [
+        (0, DEFAULT_CHALLENGE_PERIOD),
+        (DEFAULT_CHALLENGE_PERIOD, DEFAULT_CHALLENGE_PERIOD),
+        (MAX_CHALLENGE_PERIOD, MAX_CHALLENGE_PERIOD),
+        (u32::MAX, MAX_CHALLENGE_PERIOD),
+    ] {
+        let id = client.open_channel(&sender, &receiver, &pk, &1_000, &requested);
+        let events = env.events().all().filter_by_contract(&contract);
+        let expected_event = ChannelOpenedEvent {
+            channel_id: id,
+            sender: sender.clone(),
+            receiver: receiver.clone(),
+            amount: 1_000,
+            challenge_period: expected,
+        };
+        assert_eq!(
+            events.events().last().unwrap(),
+            &expected_event.to_xdr(&env, &contract)
+        );
+        assert_eq!(client.get_channel(&id).challenge_period, expected);
+    }
 }
 
 // ── Update State ─────────────────────────────────────────────────────────────

@@ -114,6 +114,55 @@ fn watchtower_is_paid_from_recovered_balance() {
     );
 }
 
+#[test]
+fn watchtower_counter_evidence_resets_dispute_window_and_rejects_bad_signature() {
+    let s = setup();
+    let channel_id = s.open(1_000, 100);
+    let watchtower = Address::generate(&s.env);
+    s.client.set_watchtower_bounty(&channel_id, &1_000);
+
+    let closed = s.state(1, 100);
+    s.client
+        .close_channel(&channel_id, &closed, &s.sign(channel_id, 1, 100));
+    let disputed = s.state(2, 300);
+    s.client
+        .dispute(&channel_id, &disputed, &s.sign(channel_id, 2, 300));
+
+    s.env.ledger().set_sequence_number(10);
+    let fresher = s.state(3, 500);
+    assert_eq!(
+        s.client.try_watchtower_counter_evidence(
+            &channel_id,
+            &fresher,
+            &BytesN::from_array(&s.env, &[0; 64]),
+            &watchtower,
+        ),
+        Err(Ok(Error::InvalidSignature))
+    );
+    let after_rejection = s.client.get_channel(&channel_id);
+    assert_eq!(after_rejection.disputed_at, 0);
+    assert_eq!(after_rejection.nonce, 2);
+
+    s.client.watchtower_counter_evidence(
+        &channel_id,
+        &fresher,
+        &s.sign(channel_id, 3, 500),
+        &watchtower,
+    );
+    let accepted = s.client.get_channel(&channel_id);
+    assert_eq!(accepted.phase, ChannelPhase::Disputed);
+    assert_eq!(accepted.disputed_at, 10);
+    assert_eq!(accepted.nonce, 3);
+    let bounty: crate::watchtower::WatchtowerBounty = s.env.as_contract(&s.client.address, || {
+        s.env
+            .storage()
+            .persistent()
+            .get(&DataKey::Bounty(channel_id))
+            .unwrap()
+    });
+    assert_eq!(bounty.watchtower, Some(watchtower));
+}
+
 /// Without a recorded watchtower the receiver keeps the whole payout, exactly
 /// as before the bounty feature existed.
 #[test]
