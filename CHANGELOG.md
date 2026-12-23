@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to `ReceiptAnchor` and `RefundVault` are recorded here.
+All notable changes to every contract in this workspace, across all released and unreleased versions, are recorded here.
 
 The two contracts are versioned together and share a tag. Versioning follows the
 policy in [`docs/RELEASING.md`](docs/RELEASING.md), including its pre-1.0
