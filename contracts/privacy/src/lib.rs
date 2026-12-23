@@ -10,8 +10,15 @@
 //!
 //! # Model
 //!
-//! - **Commitment.** `sha256(value || blinding)` — a hash-based stand-in for
-//!   a real Pedersen commitment, since Soroban has no curve ops.
+//! - **Commitment.** `sha256(value || blinding)`. Soroban does expose BN254
+//!   curve operations (`g1_add`, `g1_mul`, `pairing_check`, ...) and
+//!   [`stealth`] uses them, so the hash is a choice, not a platform limit. A
+//!   curve commitment `v*G + b*H` only pays off if a real Groth16 circuit
+//!   proves its opening, and that needs a second generator `H` whose discrete
+//!   log is unknown plus a verifying key from a real trusted setup; neither
+//!   exists here (the Groth16 check below is structural). The hash binds by
+//!   collision resistance and hides only as far as the blinding is
+//!   unpredictable; unlike a Pedersen commitment it is not homomorphic.
 //! - **Groth16.** Structural verification only (IC count, non-empty
 //!   well-sized points, no forged zeros), mirroring
 //!   `receipt-anchor/src/zk_verifier.rs`.
@@ -108,6 +115,8 @@ pub struct Escrow {
     pub min_amount: i128,
     /// Current lifecycle status.
     pub status: EscrowStatus,
+    /// Address that authorized creating this escrow.
+    pub creator: Address,
 }
 
 /// Emitted when a concealed escrow is created.
@@ -215,8 +224,14 @@ impl Privacy {
     /// - `InvalidCommitment`: the commitment is all-zero.
     /// - `AmountBelowMinimum`: `min_amount` is negative.
     /// - `NotInitialized`: the instance has no admin key.
-    pub fn create_escrow(env: Env, commitment: BytesN<32>, min_amount: i128) -> Result<u64, Error> {
+    pub fn create_escrow(
+        env: Env,
+        creator: Address,
+        commitment: BytesN<32>,
+        min_amount: i128,
+    ) -> Result<u64, Error> {
         admin(&env)?;
+        creator.require_auth();
         if commitment.to_array().iter().all(|&b| b == 0) {
             return Err(Error::InvalidCommitment);
         }
@@ -235,6 +250,7 @@ impl Privacy {
             commitment,
             min_amount,
             status: EscrowStatus::Pending,
+            creator,
         };
         save_escrow(&env, escrow_id, &escrow);
         extend_instance_ttl_default(&env);
@@ -291,8 +307,9 @@ impl Privacy {
         )?;
 
         if !ok {
-            escrow.status = EscrowStatus::Rejected;
-            save_escrow(&env, escrow_id, &escrow);
+            // Failed verification is non-destructive: keep the escrow Pending so an
+            // invalid third-party proof cannot permanently brick it before an honest
+            // proof is submitted.
             EscrowRejectedEvent { escrow_id }.publish(&env);
             extend_instance_ttl_default(&env);
             return Ok(false);

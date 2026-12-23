@@ -169,16 +169,30 @@ fn test_verify_groth16_rejects_wrong_public_input_count() {
 fn test_create_escrow_stores_commitment() {
     let s = setup();
     let commitment = value_n32(&s.env, 7);
-    let id = s.client.create_escrow(&commitment, &50);
+    let id = s.client.create_escrow(&s.admin, &commitment, &50);
 
     assert_eq!(id, 0);
     let escrow = s.client.get_escrow(&id).unwrap();
     assert_eq!(escrow.commitment, commitment);
     assert_eq!(escrow.min_amount, 50);
     assert_eq!(escrow.status, EscrowStatus::Pending);
+    assert_eq!(escrow.creator, s.admin);
 
-    let id2 = s.client.create_escrow(&value_n32(&s.env, 6), &10);
+    let id2 = s.client.create_escrow(&s.admin, &value_n32(&s.env, 6), &10);
     assert_eq!(id2, 1);
+}
+
+#[test]
+#[should_panic(expected = "Error(Auth, InvalidAction)")]
+fn test_create_escrow_requires_creator_auth() {
+    let env = Env::default();
+    let admin = Address::generate(&env);
+    let creator = Address::generate(&env);
+    let contract = env.register(Privacy, (admin,));
+    let client = PrivacyClient::new(&env, &contract);
+
+    // Without mocking auth, create_escrow must fail authorization for creator.
+    client.create_escrow(&creator, &value_n32(&env, 7), &50);
 }
 
 #[test]
@@ -186,7 +200,7 @@ fn test_create_escrow_rejects_zero_commitment() {
     let s = setup();
     assert_eq!(
         s.client
-            .try_create_escrow(&BytesN::from_array(&s.env, &[0u8; 32]), &10),
+            .try_create_escrow(&s.admin, &BytesN::from_array(&s.env, &[0u8; 32]), &10),
         Err(Ok(Error::InvalidCommitment))
     );
 }
@@ -200,7 +214,7 @@ fn test_verify_escrow_accepts_valid_proof() {
     let value = value_n32(&s.env, 9);
     let blinding = value_n32(&s.env, 8);
     let commitment = commit(&s.env, &value, &blinding);
-    let id = s.client.create_escrow(&commitment, &100);
+    let id = s.client.create_escrow(&s.admin, &commitment, &100);
 
     let inputs = inputs_with_commitment(&s.env, 150, &value, &blinding);
     assert!(s.client.verify_escrow(&id, &valid_proof(&s.env), &inputs));
@@ -218,20 +232,20 @@ fn test_verify_escrow_rejects_invalid_proof() {
     let value = value_n32(&s.env, 9);
     let blinding = value_n32(&s.env, 8);
     let commitment = commit(&s.env, &value, &blinding);
-    let id = s.client.create_escrow(&commitment, &100);
+    let id = s.client.create_escrow(&s.admin, &commitment, &100);
 
     let inputs = inputs_with_commitment(&s.env, 150, &value, &blinding);
     assert!(!s.client.verify_escrow(&id, &zero_proof(&s.env), &inputs));
+    // A failed proof leaves the escrow Pending so an honest proof can still succeed.
     assert_eq!(
         s.client.get_escrow(&id).unwrap().status,
-        EscrowStatus::Rejected
+        EscrowStatus::Pending
     );
 
-    // A rejected escrow cannot be re-verified.
+    assert!(s.client.verify_escrow(&id, &valid_proof(&s.env), &inputs));
     assert_eq!(
-        s.client
-            .try_verify_escrow(&id, &valid_proof(&s.env), &inputs),
-        Err(Ok(Error::AlreadyVerified))
+        s.client.get_escrow(&id).unwrap().status,
+        EscrowStatus::Verified
     );
 }
 
@@ -244,7 +258,7 @@ fn test_verify_escrow_rejects_amount_below_minimum() {
     let value = value_n32(&s.env, 9);
     let blinding = value_n32(&s.env, 8);
     let commitment = commit(&s.env, &value, &blinding);
-    let id = s.client.create_escrow(&commitment, &100);
+    let id = s.client.create_escrow(&s.admin, &commitment, &100);
 
     let inputs = inputs_with_commitment(&s.env, 50, &value, &blinding);
     assert_eq!(
@@ -263,7 +277,7 @@ fn test_verify_escrow_rejects_double_verification() {
     let value = value_n32(&s.env, 9);
     let blinding = value_n32(&s.env, 8);
     let commitment = commit(&s.env, &value, &blinding);
-    let id = s.client.create_escrow(&commitment, &100);
+    let id = s.client.create_escrow(&s.admin, &commitment, &100);
     let inputs = inputs_with_commitment(&s.env, 150, &value, &blinding);
 
     assert!(s.client.verify_escrow(&id, &valid_proof(&s.env), &inputs));
@@ -284,14 +298,14 @@ fn test_verify_escrow_rejects_commitment_mismatch() {
     let blinding = value_n32(&s.env, 8);
     // Escrow commits to (9, 8) but the proof claims (1, 8).
     let commitment = commit(&s.env, &value, &blinding);
-    let id = s.client.create_escrow(&commitment, &100);
+    let id = s.client.create_escrow(&s.admin, &commitment, &100);
 
     let wrong_value = value_n32(&s.env, 1);
     let inputs = inputs_with_commitment(&s.env, 150, &wrong_value, &blinding);
     assert!(!s.client.verify_escrow(&id, &valid_proof(&s.env), &inputs));
     assert_eq!(
         s.client.get_escrow(&id).unwrap().status,
-        EscrowStatus::Rejected
+        EscrowStatus::Pending
     );
 }
 
@@ -338,7 +352,7 @@ mod escrow_events {
     fn created_escrow_event_matches_storage() {
         let s = setup();
         let commitment = value_n32(&s.env, 7);
-        let id = s.client.create_escrow(&commitment, &50);
+        let id = s.client.create_escrow(&s.admin, &commitment, &50);
 
         let events = s.env.events().all().filter_by_contract(&s.client.address);
         assert_eq!(events.events().len(), 1);
@@ -370,7 +384,7 @@ mod escrow_events {
         let blinding = value_n32(&s.env, 8);
         let id = s
             .client
-            .create_escrow(&commit(&s.env, &value, &blinding), &100);
+            .create_escrow(&s.admin, &commit(&s.env, &value, &blinding), &100);
 
         let inputs = inputs_with_commitment(&s.env, 150, &value, &blinding);
         assert!(!s.client.verify_escrow(&id, &zero_proof(&s.env), &inputs));
@@ -389,7 +403,7 @@ mod escrow_events {
 
         assert_eq!(
             s.client.get_escrow(&id).unwrap().status,
-            EscrowStatus::Rejected
+            EscrowStatus::Pending
         );
     }
 
@@ -403,7 +417,7 @@ mod escrow_events {
         let blinding = value_n32(&s.env, 8);
         let id = s
             .client
-            .create_escrow(&commit(&s.env, &value, &blinding), &100);
+            .create_escrow(&s.admin, &commit(&s.env, &value, &blinding), &100);
 
         let inputs = inputs_with_commitment(&s.env, 150, &value, &blinding);
         assert!(s.client.verify_escrow(&id, &valid_proof(&s.env), &inputs));
@@ -431,7 +445,7 @@ mod escrow_events {
 
         assert_eq!(
             s.client
-                .try_create_escrow(&BytesN::from_array(&s.env, &[0u8; 32]), &10),
+                .try_create_escrow(&s.admin, &BytesN::from_array(&s.env, &[0u8; 32]), &10),
             Err(Ok(Error::InvalidCommitment))
         );
 
@@ -439,7 +453,7 @@ mod escrow_events {
         let blinding = value_n32(&s.env, 8);
         let id = s
             .client
-            .create_escrow(&commit(&s.env, &value, &blinding), &100);
+            .create_escrow(&s.admin, &commit(&s.env, &value, &blinding), &100);
 
         let below_floor = inputs_with_commitment(&s.env, 50, &value, &blinding);
         assert_eq!(

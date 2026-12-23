@@ -13,7 +13,7 @@ use accensa_common::{Error as CommonError, VaultInit};
 use refund_policy_time::TimePolicy;
 use refund_policy_vdf::VdfPolicy;
 use refund_vault::RefundVaultClient;
-use refund_vault_factory::{Error, RefundVaultFactory, RefundVaultFactoryClient};
+use refund_vault_factory::{DataKey, Error, RefundVaultFactory, RefundVaultFactoryClient};
 use soroban_sdk::{
     testutils::{Address as _, Events, Ledger},
     token::StellarAssetClient,
@@ -621,6 +621,60 @@ fn get_tvl_drops_by_the_refunded_amount() {
     client.refund(&payment_ref, &buyer, &100_000, &0, &100_000, &None, &0);
 
     assert_eq!(factory.get_tvl(&token), FLOAT - 100_000);
+}
+
+// ── Index-keyed vault registry & pagination (issue #1063) ──────────────────
+
+#[test]
+fn index_keyed_registry_tracks_and_paginates_sixty_vaults() {
+    let Ctx {
+        env,
+        factory,
+        factory_id,
+        merchant,
+        ..
+    } = setup();
+    let token = token_for(&env, &merchant);
+
+    const SEEDED: u32 = 60;
+    let mut expected = Vec::new(&env);
+    for _ in 0..SEEDED {
+        expected.push_back(Address::generate(&env));
+    }
+    env.as_contract(&factory_id, || {
+        for index in 0..SEEDED {
+            env.storage()
+                .persistent()
+                .set(&DataKey::Vault(index), &expected.get(index).unwrap());
+        }
+        env.storage()
+            .persistent()
+            .set(&DataKey::VaultCount, &SEEDED);
+    });
+
+    assert_eq!(factory.get_vaults(), expected);
+
+    let first = factory.get_vaults_paginated(&0, &10);
+    assert_eq!(first.len(), 10);
+    assert_eq!(first.get(0).unwrap(), expected.get(0).unwrap());
+    assert_eq!(first.get(9).unwrap(), expected.get(9).unwrap());
+
+    let last = factory.get_vaults_paginated(&50, &20);
+    assert_eq!(last.len(), 10);
+    assert_eq!(last.get(0).unwrap(), expected.get(50).unwrap());
+    assert_eq!(last.get(9).unwrap(), expected.get(59).unwrap());
+
+    assert_eq!(factory.get_vaults_paginated(&60, &10).len(), 0);
+    assert_eq!(factory.get_vaults_paginated(&0, &0).len(), 0);
+
+    // A fresh deployment appends at the next index in O(1).
+    let vault = factory.deploy_vault(&vault_init(&env, &merchant, &token, 100));
+    assert_eq!(factory.get_vaults().len(), 61);
+    assert_eq!(
+        factory.get_vaults_paginated(&60, &10),
+        vec![&env, vault.clone()]
+    );
+    assert_eq!(factory.get_tvl(&token), 0);
 }
 
 // ── initialize alias tests (issue #591) ──────────────────────────────────────

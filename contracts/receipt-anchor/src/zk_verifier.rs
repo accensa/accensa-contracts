@@ -42,6 +42,11 @@ pub struct VerifyingKey {
     pub ic: Vec<Bytes>,
 }
 
+/// Returns `true` when every byte in `bytes` is zero (including empty).
+fn is_bytes_all_zero(bytes: &Bytes) -> bool {
+    bytes.iter().all(|b| b == 0)
+}
+
 /// Structural pre-filter for a Groth16 zero-knowledge proof.
 ///
 /// Returns `true` only when the proof/key elements pass shape validation:
@@ -85,38 +90,11 @@ pub fn verify_groth16(
     }
 
     // Validate non-zero components (reject all-zero forged points)
-    let mut a_all_zero = true;
-    for b in proof.a.clone().into_iter() {
-        if b != 0 {
-            a_all_zero = false;
-            break;
-        }
-    }
-    if a_all_zero {
+    if is_bytes_all_zero(&proof.a) || is_bytes_all_zero(&proof.b) || is_bytes_all_zero(&proof.c) {
         return Ok(false);
     }
 
-    let mut b_all_zero = true;
-    for b in proof.b.clone().into_iter() {
-        if b != 0 {
-            b_all_zero = false;
-            break;
-        }
-    }
-    if b_all_zero {
-        return Ok(false);
-    }
-
-    let mut c_all_zero = true;
-    for b in proof.c.clone().into_iter() {
-        if b != 0 {
-            c_all_zero = false;
-            break;
-        }
-    }
-    // All-zero c is the only remaining reject condition; every other
-    // component was checked above.
-    Ok(!c_all_zero)
+    Ok(true)
 }
 
 /// Structural pre-filter for a batch validity proof against a state root.
@@ -129,11 +107,16 @@ pub fn verify_groth16(
 /// that it is cryptographically valid.
 pub fn verify_batch_zk_proof(
     _env: &Env,
-    _state_root: &BytesN<32>,
+    state_root: &BytesN<32>,
     proof: &ZkProof,
     count: u32,
 ) -> Result<bool, Error> {
     if count == 0 {
+        return Ok(false);
+    }
+
+    // Reject an all-zero state root: it can never bind a real batch.
+    if state_root.to_array().iter().all(|&b| b == 0) {
         return Ok(false);
     }
 
@@ -145,15 +128,10 @@ pub fn verify_batch_zk_proof(
         return Ok(false);
     }
 
-    // Reject all-zero invalid proofs
-    let mut is_all_zero = true;
-    for b in proof.a.clone().into_iter() {
-        if b != 0 {
-            is_all_zero = false;
-            break;
-        }
+    // Reject all-zero invalid proofs for every proof component.
+    if is_bytes_all_zero(&proof.a) || is_bytes_all_zero(&proof.b) || is_bytes_all_zero(&proof.c) {
+        return Ok(false);
     }
-    // All-zero a is the only remaining reject condition; the length and
-    // emptiness checks ran above.
-    Ok(!is_all_zero)
+
+    Ok(true)
 }

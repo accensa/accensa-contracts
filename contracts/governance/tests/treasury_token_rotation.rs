@@ -31,7 +31,7 @@ fn setup() -> Harness {
     let m3 = Address::generate(&env);
 
     let members = Vec::from_array(&env, [m1.clone(), m2.clone(), m3.clone()]);
-    let deposits = Vec::from_array(&env, [10u64, 10u64, 20u64]);
+    let deposits = Vec::from_array(&env, [10i128, 10i128, 20i128]);
 
     let gov_id = env.register(Governance, (members, deposits, 5000u32, 100u32));
     let gov = GovernanceClient::new(&env, &gov_id);

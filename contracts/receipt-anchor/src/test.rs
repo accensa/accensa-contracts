@@ -1236,6 +1236,30 @@ fn test_spam_beyond_burst_rejected() {
 }
 
 #[test]
+fn interval_configures_the_live_bucket() {
+    let (env, client, merchant) = setup();
+    init(&env, &client, &merchant);
+    env.ledger().with_mut(|li| li.timestamp = 1000);
+    client.set_anchor_rate_limit(&4, &30);
+    assert_eq!(client.get_min_anchor_interval(), 0);
+    client.anchor_batch(&DEFAULT_SHARD, &root_of(&env, 1), &1, &0, &10);
+
+    env.ledger().with_mut(|li| li.timestamp = 1059);
+    client.set_min_anchor_interval(&60);
+    assert_eq!(client.get_anchor_rate_limit().burst_capacity, 1);
+    client.anchor_batch(&DEFAULT_SHARD, &root_of(&env, 2), &1, &11, &20);
+    env.ledger().with_mut(|li| li.timestamp = 1118);
+    assert_eq!(
+        client.try_anchor_batch(&DEFAULT_SHARD, &root_of(&env, 3), &1, &21, &30),
+        Err(Ok(Error::AnchorRateLimited))
+    );
+    env.ledger().with_mut(|li| li.timestamp = 1119);
+    client.anchor_batch(&DEFAULT_SHARD, &root_of(&env, 3), &1, &21, &30);
+    client.set_min_anchor_interval(&0);
+    client.anchor_batch(&DEFAULT_SHARD, &root_of(&env, 4), &1, &31, &40);
+}
+
+#[test]
 fn test_tokens_refill_after_interval() {
     let (env, client, merchant) = setup();
     init(&env, &client, &merchant);
@@ -1759,10 +1783,28 @@ fn test_anchor_interval_updated_event_emitted() {
         Symbol::new(&env, "new_interval").into_val(&env),
         90u32.into_val(&env),
     );
+    let mut rate = Map::<Val, Val>::new(&env);
+    rate.set(
+        Symbol::new(&env, "ledger").into_val(&env),
+        900u32.into_val(&env),
+    );
+    rate.set(
+        Symbol::new(&env, "new_burst_capacity").into_val(&env),
+        1u32.into_val(&env),
+    );
+    rate.set(
+        Symbol::new(&env, "new_refill_interval_secs").into_val(&env),
+        90u32.into_val(&env),
+    );
     assert_eq!(
         env.events().all().filter_by_contract(&client.address),
         vec![
             &env,
+            (
+                client.address.clone(),
+                (Symbol::new(&env, "rate_limit_updated_event"), 0u32, 0u32).into_val(&env),
+                rate.into_val(&env)
+            ),
             (
                 client.address.clone(),
                 (Symbol::new(&env, "anchor_interval_updated_event"), 0u32).into_val(&env),
@@ -1783,10 +1825,28 @@ fn test_anchor_interval_updated_event_emitted() {
         Symbol::new(&env, "new_interval").into_val(&env),
         0u32.into_val(&env),
     );
+    let mut rate = Map::<Val, Val>::new(&env);
+    rate.set(
+        Symbol::new(&env, "ledger").into_val(&env),
+        900u32.into_val(&env),
+    );
+    rate.set(
+        Symbol::new(&env, "new_burst_capacity").into_val(&env),
+        0u32.into_val(&env),
+    );
+    rate.set(
+        Symbol::new(&env, "new_refill_interval_secs").into_val(&env),
+        0u32.into_val(&env),
+    );
     assert_eq!(
         env.events().all().filter_by_contract(&client.address),
         vec![
             &env,
+            (
+                client.address.clone(),
+                (Symbol::new(&env, "rate_limit_updated_event"), 1u32, 90u32).into_val(&env),
+                rate.into_val(&env)
+            ),
             (
                 client.address.clone(),
                 (Symbol::new(&env, "anchor_interval_updated_event"), 90u32).into_val(&env),
@@ -2348,4 +2408,97 @@ fn zk_verifier_boundary_table() {
         1,
     )
     .unwrap());
+}
+
+#[test]
+fn verify_batch_zk_proof_rejects_zero_b_c_and_state_root() {
+    let env = Env::default();
+    let good_root = BytesN::from_array(&env, &[1u8; 32]);
+    let zero_root = BytesN::from_array(&env, &[0u8; 32]);
+    let good_a = Bytes::from_slice(&env, &[9u8; 64]);
+    let good_b = Bytes::from_slice(&env, &[9u8; 128]);
+    let good_c = Bytes::from_slice(&env, &[9u8; 64]);
+    let zero_a = Bytes::from_slice(&env, &[0u8; 64]);
+    let zero_b = Bytes::from_slice(&env, &[0u8; 128]);
+    let zero_c = Bytes::from_slice(&env, &[0u8; 64]);
+
+    let good_proof = zk_verifier::ZkProof {
+        a: good_a.clone(),
+        b: good_b.clone(),
+        c: good_c.clone(),
+    };
+    assert!(zk_verifier::verify_batch_zk_proof(&env, &good_root, &good_proof, 1).unwrap());
+
+    let zero_a_proof = zk_verifier::ZkProof {
+        a: zero_a,
+        b: good_b.clone(),
+        c: good_c.clone(),
+    };
+    assert!(!zk_verifier::verify_batch_zk_proof(&env, &good_root, &zero_a_proof, 1).unwrap());
+
+    let zero_b_proof = zk_verifier::ZkProof {
+        a: good_a.clone(),
+        b: zero_b,
+        c: good_c,
+    };
+    assert!(!zk_verifier::verify_batch_zk_proof(&env, &good_root, &zero_b_proof, 1).unwrap());
+
+    let zero_c_proof = zk_verifier::ZkProof {
+        a: good_a,
+        b: good_b,
+        c: zero_c,
+    };
+    assert!(!zk_verifier::verify_batch_zk_proof(&env, &good_root, &zero_c_proof, 1).unwrap());
+
+    assert!(!zk_verifier::verify_batch_zk_proof(&env, &zero_root, &good_proof, 1).unwrap());
+}
+
+#[test]
+fn anchor_batch_zk_rejects_zeroed_points_and_state_root() {
+    let (env, client, merchant) = setup();
+    init(&env, &client, &merchant);
+
+    let state_root = BytesN::from_array(&env, &[42u8; 32]);
+    let zero_root = BytesN::from_array(&env, &[0u8; 32]);
+    let good_proof = ZkProof {
+        a: Bytes::from_slice(&env, &[1u8; 64]),
+        b: Bytes::from_slice(&env, &[2u8; 128]),
+        c: Bytes::from_slice(&env, &[3u8; 64]),
+    };
+
+    let zero_b_proof = ZkProof {
+        a: Bytes::from_slice(&env, &[1u8; 64]),
+        b: Bytes::from_slice(&env, &[0u8; 128]),
+        c: Bytes::from_slice(&env, &[3u8; 64]),
+    };
+    assert_eq!(
+        client.try_anchor_batch_zk(&DEFAULT_SHARD, &state_root, &zero_b_proof, &50, &100, &200),
+        Err(Ok(Error::InvalidProof))
+    );
+
+    let zero_c_proof = ZkProof {
+        a: Bytes::from_slice(&env, &[1u8; 64]),
+        b: Bytes::from_slice(&env, &[2u8; 128]),
+        c: Bytes::from_slice(&env, &[0u8; 64]),
+    };
+    assert_eq!(
+        client.try_anchor_batch_zk(&DEFAULT_SHARD, &state_root, &zero_c_proof, &50, &100, &200),
+        Err(Ok(Error::InvalidProof))
+    );
+
+    assert_eq!(
+        client.try_anchor_batch_zk(&DEFAULT_SHARD, &zero_root, &good_proof, &50, &100, &200),
+        Err(Ok(Error::InvalidProof))
+    );
+}
+
+/// #1138: `deploy.sh` compares this with the version in Cargo.toml, so it must
+/// be exactly the package version.
+#[test]
+fn get_version_reports_the_package_version() {
+    let (env, client, _merchant) = setup();
+    assert_eq!(
+        client.get_version(),
+        soroban_sdk::String::from_str(&env, env!("CARGO_PKG_VERSION"))
+    );
 }

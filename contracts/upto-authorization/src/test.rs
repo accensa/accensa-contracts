@@ -823,6 +823,20 @@ fn test_max_settleable_extremes() {
     assert_eq!(max_settleable(1000, MAX_SLIPPAGE_BPS + 1), None);
 }
 
+#[test]
+fn test_max_settleable_matches_common_apply_fee_bps() {
+    for cap in [0i128, 1, 9_999, 10_000, 10_001, 123_456_789] {
+        for bps in [0u32, 5_000, MAX_SLIPPAGE_BPS] {
+            let tolerance = accensa_common::math::apply_fee_bps(cap, bps).unwrap();
+            assert_eq!(max_settleable(cap, bps), Some(cap + tolerance));
+        }
+    }
+    // Remainder-only rounding stays buyer-favouring: floor(9_999 * 1 / 10_000).
+    assert_eq!(max_settleable(9_999, 1), Some(9_999));
+    assert_eq!(max_settleable(9_999, 5_000), Some(14_998));
+    assert_eq!(max_settleable(9_999, MAX_SLIPPAGE_BPS), Some(19_998));
+}
+
 // ── Domain-separated signatures (issue #416) ────────────────────────────────
 
 fn signing_key(n: u8) -> SigningKey {

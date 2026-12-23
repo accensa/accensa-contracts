@@ -125,7 +125,8 @@ fn create_escrow_before_initialisation_returns_not_initialized() {
     let s = setup();
     s.evict_admin();
     assert_eq!(
-        s.client.try_create_escrow(&value_n32(&s.env, 7), &50),
+        s.client
+            .try_create_escrow(&s.admin, &value_n32(&s.env, 7), &50),
         Err(Ok(Error::NotInitialized))
     );
 }
@@ -164,7 +165,7 @@ fn eviction_of_the_admin_entry_upgrades_working_calls_to_not_initialized() {
     let value = value_n32(&s.env, 9);
     let blinding = value_n32(&s.env, 8);
     let commitment = commit(&s.env, &value, &blinding);
-    let id = s.client.create_escrow(&commitment, &100);
+    let id = s.client.create_escrow(&s.admin, &commitment, &100);
     let inputs = inputs_with_commitment(&s.env, 150, &value, &blinding);
     assert!(s.client.verify_escrow(&id, &valid_proof(&s.env), &inputs));
     assert_eq!(
@@ -180,7 +181,8 @@ fn eviction_of_the_admin_entry_upgrades_working_calls_to_not_initialized() {
         Err(Ok(Error::NotInitialized))
     );
     assert_eq!(
-        s.client.try_create_escrow(&value_n32(&s.env, 7), &50),
+        s.client
+            .try_create_escrow(&s.admin, &value_n32(&s.env, 7), &50),
         Err(Ok(Error::NotInitialized))
     );
     assert_eq!(

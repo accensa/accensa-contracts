@@ -105,6 +105,28 @@ fn a_zero_timeout_makes_an_authorization_cancellable_immediately_after_creation(
 }
 
 #[test]
+fn expiry_later_than_the_deadline_does_not_delay_cancellation() {
+    // Regression test for #1170: the dormancy clock runs from creation,
+    // not from `expiry`. A record whose expiry is far later than
+    // `created_ledger + inactivity_timeout` is still cancellable once
+    // that deadline passes, even though its expiry has not.
+    let (env, client, _admin, buyer, seller, _token) = setup_in(Env::default());
+    client.set_inactivity_timeout(&50);
+    let payment_id = pid(&env, 8);
+    // Created at 10, deadline 60, but expiry not until 1_000.
+    authorize(&env, &client, &buyer, &seller, &payment_id, 500, 10, 1_000);
+
+    set_ledger(&env, 60);
+    assert_eq!(
+        client.try_cancel_inactive_escrow(&payment_id),
+        Err(Ok(Error::NotInactive))
+    );
+    // Ledger 61 is past the deadline but long before expiry: cancellable.
+    set_ledger(&env, 61);
+    assert_eq!(client.cancel_inactive_escrow(&payment_id), 500);
+}
+
+#[test]
 fn a_settled_authorization_cannot_be_cancelled() {
     let (env, client, _admin, buyer, seller, _token) = setup_in(Env::default());
     client.set_inactivity_timeout(&0);

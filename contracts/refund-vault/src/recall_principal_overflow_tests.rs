@@ -91,6 +91,10 @@ impl BoundaryStrategy {
         Ok(0)
     }
 
+    pub fn total_balance(_env: Env) -> i128 {
+        0
+    }
+
     pub fn accrued_yield(_env: Env) -> i128 {
         0
     }

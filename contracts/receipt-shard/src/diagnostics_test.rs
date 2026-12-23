@@ -50,7 +50,7 @@ fn fresh_shard_reports_empty_consistent_state() {
             total_leaves: 0,
             active_dispute_count: 0,
             max_merkle_depth: 0,
-            storage_entries: 0,
+            storage_entries: 1,
             consistent: true,
         }
     );
@@ -65,7 +65,7 @@ fn anchoring_updates_counts_depth_and_high_water() {
 
     let d = client.get_shard_diagnostics();
     assert_eq!(d.live_batches, 3);
-    assert_eq!(d.storage_entries, 3);
+    assert_eq!(d.storage_entries, 4);
     assert_eq!(d.live_leaves, 1011);
     assert_eq!(d.total_leaves, 1011);
     assert_eq!(d.high_water_batch_id, 4);
@@ -83,8 +83,29 @@ fn reanchoring_same_batch_does_not_double_count_live_state() {
     let d = client.get_shard_diagnostics();
     assert_eq!(d.live_batches, 1);
     assert_eq!(d.live_leaves, 3);
-    assert_eq!(d.total_leaves, 13, "lifetime total counts every anchor");
+    assert_eq!(d.total_leaves, 10, "a smaller replacement adds nothing");
     assert!(d.consistent);
+}
+
+#[test]
+fn total_leaves_counts_a_replaced_batch_once() {
+    let (env, client) = setup();
+    let totals = || {
+        let d = client.get_shard_diagnostics();
+        (d.live_leaves, d.total_leaves)
+    };
+
+    anchor(&env, &client, 1, 10);
+    assert_eq!(totals(), (10, 10), "first anchor adds its count");
+
+    anchor(&env, &client, 1, 10);
+    assert_eq!(totals(), (10, 10), "same-size replacement adds nothing");
+
+    anchor(&env, &client, 1, 15);
+    assert_eq!(totals(), (15, 15), "larger replacement adds the difference");
+
+    anchor(&env, &client, 1, 4);
+    assert_eq!(totals(), (4, 15), "the lifetime total never decreases");
 }
 
 #[test]
@@ -216,9 +237,88 @@ fn healthy_shard_reports_consistent_range_across_population_and_drain() {
     assert_eq!(d.high_water_batch_id, 5);
     assert_eq!(d.live_batches, 0);
     assert_eq!(d.live_leaves, 0);
-    assert_eq!(d.storage_entries, 0);
+    assert_eq!(d.storage_entries, 1);
     assert!(d.start_batch_id <= d.oldest_unpruned_batch_id);
     assert!(d.oldest_unpruned_batch_id <= d.end_batch_id);
     assert!(d.live_batches <= d.total_leaves);
     assert!(d.consistent);
+}
+
+/// Anchors ids 1..=8, with 1..=4 aged out of the retention window and 5..=8
+/// still inside it.
+fn anchor_half_expired(env: &Env, client: &ReceiptShardClient) {
+    for id in 1..=4 {
+        anchor(env, client, id, 1);
+    }
+    advance(env, RETENTION_LEDGERS / 2);
+    // Keep the shard's storage alive across the second jump.
+    env.as_contract(&client.address, || {
+        env.storage()
+            .instance()
+            .extend_ttl(RETENTION_LEDGERS, RETENTION_LEDGERS * 2);
+        for id in 1u64..=4 {
+            env.storage().persistent().extend_ttl(
+                &DataKey::Batch(id),
+                RETENTION_LEDGERS,
+                RETENTION_LEDGERS * 2,
+            );
+        }
+    });
+    for id in 5..=8 {
+        anchor(env, client, id, 1);
+    }
+    advance(env, RETENTION_LEDGERS / 2);
+}
+
+/// Moves one batch out of the shard the way production does, leaving a gap
+/// ahead of the pruning cursor.
+fn move_out(env: &Env, client: &ReceiptShardClient, batch_id: u64) {
+    let destination = env.register(
+        ReceiptShard,
+        (
+            Address::generate(env),
+            1u64,
+            1001u64,
+            Address::generate(env),
+        ),
+    );
+    client.consolidate(&destination, &1, &2, &soroban_sdk::vec![env, batch_id]);
+}
+
+#[test]
+fn deleted_middle_record_does_not_change_the_dispute_count_of_the_others() {
+    // Every position, so the gap lands both on and off the search's probes.
+    for gap in 2..=7u64 {
+        let (env, client) = setup();
+        anchor_half_expired(&env, &client);
+        assert_eq!(client.get_shard_diagnostics().active_dispute_count, 4);
+
+        move_out(&env, &client, gap);
+
+        let d = client.get_shard_diagnostics();
+        assert_eq!(d.oldest_unpruned_batch_id, 1, "cursor must not move");
+        let expected = if gap <= 4 { 4 } else { 3 };
+        assert_eq!(d.active_dispute_count, expected, "gap at batch {gap}");
+    }
+}
+
+#[test]
+fn ids_skipped_while_anchoring_are_not_counted() {
+    let (env, client) = setup();
+    for id in [1, 2, 6, 7] {
+        anchor(&env, &client, id, 1);
+    }
+    assert_eq!(client.get_shard_diagnostics().active_dispute_count, 4);
+}
+
+/// Two live batches are two persistent entries, plus the instance entry.
+#[test]
+fn storage_entries_counts_batch_records_and_the_instance() {
+    let (env, client) = setup();
+    anchor(&env, &client, 1, 4);
+    anchor(&env, &client, 2, 9);
+
+    let d = client.get_shard_diagnostics();
+    assert_eq!(d.live_batches, 2);
+    assert_eq!(d.storage_entries, 3);
 }

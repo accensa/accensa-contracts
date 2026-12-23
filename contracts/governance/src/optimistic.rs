@@ -31,6 +31,10 @@
 //! - **Once**: an executed proposal can never execute again
 //!   ([`Error::AlreadyExecuted`]); a member vetoes a given proposal once
 //!   ([`Error::AlreadyVetoed`]).
+//! - **Target**: a target may be any deployed contract except the governance
+//!   contract itself. A self-call would run as the governance contract and
+//!   pass its `current_contract_address().require_auth()` gates without a
+//!   vote, so `submit` refuses it with [`Error::InvalidTarget`].
 
 use soroban_sdk::{contractevent, contracttype, Address, Env, Symbol, Val, Vec};
 
@@ -122,8 +126,10 @@ pub struct OptimisticExecutedEvent {
 /// Queue a new optimistic proposal for `target.function(args)` and return its
 /// freshly allocated id.
 ///
-/// Pre-conditions: `proposer`'s authorization, and non-zero quadratic weight —
-/// `Error::NotAMember` when `quadratic_weight(env, proposer)` is `0`. On
+/// Pre-conditions: `proposer`'s authorization, non-zero quadratic weight —
+/// `Error::NotAMember` when `quadratic_weight(env, proposer)` is `0` — and a
+/// `target` other than this contract — `Error::InvalidTarget` when `target` is
+/// `env.current_contract_address()`, refused before any id is allocated. On
 /// success the proposal opens an `OPTIMISTIC_CHALLENGE_WINDOW`-ledger challenge
 /// window, is persisted with `veto_weight` `0` and neither executed nor vetoed,
 /// and emits [`OptimisticQueuedEvent`].
@@ -137,6 +143,12 @@ pub(crate) fn submit(
     proposer.require_auth();
     if quadratic_weight(env, proposer) == 0 {
         return Err(Error::NotAMember);
+    }
+    // A self-call runs as the governance contract, so its
+    // `current_contract_address().require_auth()` gates would pass without a
+    // vote. Refuse it before storing the proposal.
+    if *target == env.current_contract_address() {
+        return Err(Error::InvalidTarget);
     }
 
     let id: u64 = env
@@ -230,7 +242,12 @@ pub(crate) fn veto(env: &Env, voter: &Address, proposal_id: u64) -> Result<(), E
         proposal.vetoed = true;
     }
 
-    let remaining_ttl = proposal.challenge_deadline_ledger.saturating_sub(now);
+    // Extend at least 1 ledger past the challenge deadline so a veto cast on
+    // `now == challenge_deadline_ledger` does not expire immediately with TTL 0.
+    let remaining_ttl = proposal
+        .challenge_deadline_ledger
+        .saturating_sub(now)
+        .saturating_add(1);
     env.storage().temporary().set(&marker, &());
     env.storage()
         .temporary()
@@ -369,7 +386,7 @@ mod tests {
         let m3 = Address::generate(&env);
 
         let members = Vec::from_array(&env, [m1.clone(), m2.clone(), m3.clone()]);
-        let deposits = Vec::from_array(&env, [1u64, 1u64, 4u64]);
+        let deposits = Vec::from_array(&env, [1i128, 1i128, 4i128]);
         let gov_id = env.register(Governance, (members, deposits, 6000u32, 100u32));
         let gov = GovernanceClient::new(&env, &gov_id);
 
@@ -519,6 +536,24 @@ mod tests {
     }
 
     #[test]
+    fn submit_refuses_governance_self_target() {
+        let h = setup();
+        let gov_addr = h.gov.address.clone();
+        let function = Symbol::new(&h.env, "set_treasury_token");
+        let args = Vec::from_array(&h.env, [h.target.into_val(&h.env)]);
+
+        assert_eq!(
+            h.gov
+                .try_optimistic_submit(&h.m1, &gov_addr, &function, &args),
+            Err(Ok(Error::InvalidTarget))
+        );
+        // Nothing was stored: the next id is still 1.
+        let (target, function, args) = set_value_call(&h.env, &h.target, 1);
+        let id = h.gov.optimistic_submit(&h.m1, &target, &function, &args);
+        assert_eq!(id, 1);
+    }
+
+    #[test]
     fn non_member_cannot_submit_optimistically() {
         let h = setup();
         let (target, function, args) = set_value_call(&h.env, &h.target, 5);
@@ -528,6 +563,36 @@ mod tests {
             h.gov
                 .try_optimistic_submit(&outsider, &target, &function, &args),
             Err(Ok(Error::NotAMember))
+        );
+    }
+
+    #[test]
+    fn veto_at_deadline_ledger_persists_marker_and_blocks_duplicate() {
+        let h = setup();
+        let (target, function, args) = set_value_call(&h.env, &h.target, 7);
+        let id = h.gov.optimistic_submit(&h.m1, &target, &function, &args);
+        let proposal = h.gov.get_optimistic_proposal(&id);
+
+        // Advance to the exact challenge deadline ledger (remaining_ttl == 0 before +1).
+        h.env
+            .ledger()
+            .set_sequence_number(proposal.challenge_deadline_ledger);
+
+        h.gov.veto_optimistic(&h.m1, &id);
+
+        // Temporary veto marker must remain readable on the deadline ledger.
+        let marker_present = h.env.as_contract(&h.gov.address, || {
+            h.env
+                .storage()
+                .temporary()
+                .has(&DataKey::OptimisticVeto(id, h.m1.clone()))
+        });
+        assert!(marker_present);
+
+        // A second veto by the same member at the deadline must fail with AlreadyVetoed.
+        assert_eq!(
+            h.gov.try_veto_optimistic(&h.m1, &id),
+            Err(Ok(Error::AlreadyVetoed))
         );
     }
 }

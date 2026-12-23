@@ -68,6 +68,20 @@ fn length_mismatch_is_rejected_without_touching_the_host() {
 }
 
 #[test]
+fn test_verify_signatures_empty_slices_rejected() {
+    let env = Env::default();
+    let payload = Bytes::from_slice(&env, MESSAGE);
+
+    let signers: &[BytesN<32>] = &[];
+    let signatures: &[BytesN<64>] = &[];
+
+    assert_eq!(
+        verify_signatures(&env, &payload, signers, signatures),
+        Err(Error::InvalidSignature)
+    );
+}
+
+#[test]
 #[should_panic]
 fn one_forged_signature_aborts_the_whole_batch() {
     let env = Env::default();
@@ -106,7 +120,7 @@ fn test_take_reward_coverage() {
         assert_eq!(take_reward(&env, channel_id, 1_000), Ok((0, 1_000, None)));
 
         // 2. Bounty set with no watchtower returns zero reward
-        env.storage().instance().set(
+        env.storage().persistent().set(
             &crate::DataKey::Bounty(channel_id),
             &crate::watchtower::WatchtowerBounty {
                 reward_bps: 500,
@@ -128,7 +142,7 @@ fn test_take_reward_coverage() {
         assert_eq!(take_reward(&env, channel_id, 10_000), Ok((0, 10_000, None)));
 
         // 6. Zero reward bps clears watchtower and returns zero reward
-        env.storage().instance().set(
+        env.storage().persistent().set(
             &crate::DataKey::Bounty(channel_id + 1),
             &crate::watchtower::WatchtowerBounty {
                 reward_bps: 0,
@@ -141,7 +155,7 @@ fn test_take_reward_coverage() {
         );
 
         // 7. Non-positive receiver payout clears watchtower and returns zero reward
-        env.storage().instance().set(
+        env.storage().persistent().set(
             &crate::DataKey::Bounty(channel_id + 2),
             &crate::watchtower::WatchtowerBounty {
                 reward_bps: 500,
@@ -153,7 +167,7 @@ fn test_take_reward_coverage() {
         assert_eq!(take_reward(&env, channel_id + 2, -100), Ok((0, -100, None)));
 
         // 8. Math overflow on multiplication returns MathOverflow error
-        env.storage().instance().set(
+        env.storage().persistent().set(
             &crate::DataKey::Bounty(channel_id + 3),
             &crate::watchtower::WatchtowerBounty {
                 reward_bps: 500,

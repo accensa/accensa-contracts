@@ -75,12 +75,14 @@ fn sign_state(
     env: &Env,
     sk: &SigningKey,
     sender_pubkey: &BytesN<32>,
+    channel_id: u64,
     state: &StateUpdate,
 ) -> BytesN<64> {
-    let mut msg = [0u8; 56];
+    let mut msg = [0u8; 64];
     msg[..32].copy_from_slice(&sender_pubkey.to_array());
-    msg[32..40].copy_from_slice(&state.nonce.to_be_bytes());
-    msg[40..56].copy_from_slice(&state.balance.to_be_bytes());
+    msg[32..40].copy_from_slice(&channel_id.to_be_bytes());
+    msg[40..48].copy_from_slice(&state.nonce.to_be_bytes());
+    msg[48..64].copy_from_slice(&state.balance.to_be_bytes());
     let sig = sk.sign(&msg);
     BytesN::from_array(env, &sig.to_bytes())
 }
@@ -218,7 +220,7 @@ fn test_subsequent_channel_creation_and_expiration() {
         nonce: 1,
         balance: 10_000,
     };
-    let sig = sign_state(&fx.env, &fx.sk, &fx.sender_pubkey, &state);
+    let sig = sign_state(&fx.env, &fx.sk, &fx.sender_pubkey, channel_id, &state);
     assert_eq!(
         fx.client.try_close_channel(&channel_id, &state, &sig),
         Err(Ok(Error::ChannelExpired))

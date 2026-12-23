@@ -1,8 +1,9 @@
 //! Boundary tests for the guarded slashing-penalty computation (issue #716).
 //!
-//! After #986 the helper returns `Result<i128, Error>`: `amount < 0` and
-//! `penalty > 100` are rejected with `Error::InvalidAmount` rather than
-//! silently clamped. For an accepted `penalty <= 100` the decomposition
+//! After #986 and #1065 the helper returns `Result<i128, Error>`: `amount < 0`
+//! is rejected with `Error::InvalidAmount` and `penalty > 100` with
+//! `Error::InvalidRatio` rather than silently clamped. For an accepted
+//! `penalty <= 100` the decomposition
 //! `amount = whole * 100 + rest` still bounds both products by `amount`, so
 //! the checked pipeline returns the exact penalty where a bare `amount *
 //! penalty` would trap at the type's maximum.
@@ -31,7 +32,7 @@ fn penalty_above_100_is_rejected() {
     let env = Env::default();
     assert_eq!(
         calculate_slashing_penalty(&env, 1_000, 101),
-        Err(accensa_common::Error::InvalidAmount)
+        Err(accensa_common::Error::InvalidRatio)
     );
 }
 

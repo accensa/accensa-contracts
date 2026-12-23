@@ -10,7 +10,7 @@ fn governance_initializes_with_32_members_and_returns_correct_allocations() {
     let mut deposits = Vec::new(&env);
 
     // Use perfect squares (i * i) so integer_sqrt gives exact weight i
-    for i in 1..=32u64 {
+    for i in 1..=32i128 {
         let member = Address::generate(&env);
         members.push_back(member);
         deposits.push_back(i * i);
@@ -24,10 +24,10 @@ fn governance_initializes_with_32_members_and_returns_correct_allocations() {
 
     // Verify each of the 32 members is recognized with correct deposit and weight
     for (idx, member) in members.iter().enumerate() {
-        let i = idx as u64 + 1;
+        let i = idx as i128 + 1;
         assert!(client.is_member(&member));
         assert_eq!(client.get_member_deposit(&member), i * i);
-        assert_eq!(client.get_member_weight(&member), i);
+        assert_eq!(client.get_member_weight(&member), i as u64);
     }
 
     // Verify total weight is sum of 1..=32 = 32 * 33 / 2 = 528
@@ -44,7 +44,7 @@ fn governance_rejects_initialization_with_33_members() {
     let mut members = Vec::new(&env);
     let mut deposits = Vec::new(&env);
 
-    for i in 1..=33u64 {
+    for i in 1..=33i128 {
         let member = Address::generate(&env);
         members.push_back(member);
         deposits.push_back(i * i);
@@ -56,7 +56,7 @@ fn governance_rejects_initialization_with_33_members() {
         Governance,
         (
             Vec::from_array(&env, [dummy_member]),
-            Vec::from_array(&env, [1u64]),
+            Vec::from_array(&env, [1i128]),
             5_000u32,
             10u32,
         ),

@@ -28,7 +28,7 @@
 //! and every strategy call runs under the vault's reentrancy lock.
 
 use accensa_common::{math::add_amounts, Error};
-use soroban_sdk::{contractclient, contractevent, token, Address, Env};
+use soroban_sdk::{contractclient, contractevent, token, Address, Env, Symbol, Vec};
 
 use crate::{increment_nonce, persist_yield_ttl, DataKey, YieldWithdrawnEvent};
 
@@ -115,9 +115,40 @@ pub(crate) fn is_approved(env: &Env, strategy: &Address) -> bool {
         .unwrap_or(false)
 }
 
+/// Probe one read-only strategy endpoint and report whether the contract
+/// answered with an `i128`.
+///
+/// `try_invoke_contract` turns missing functions, arbitrary accounts, and
+/// non-contract addresses into an `Err` instead of a host trap. A contract
+/// returning a value of the wrong type also fails conversion here.
+fn probe_i128(env: &Env, strategy: &Address, method: &str) -> bool {
+    let result = env.try_invoke_contract::<i128, soroban_sdk::Error>(
+        strategy,
+        &Symbol::new(env, method),
+        Vec::new(env),
+    );
+    matches!(result, Ok(Ok(_)))
+}
+
+/// Validate that `strategy` exposes the yield strategy interface before the
+/// vault ever routes tokens to it.
+///
+/// Both read-only endpoints (`total_balance` and `accrued_yield`) are probed.
+/// A plain account, a token contract, or a contract implementing a different
+/// interface fails the probe and is rejected with
+/// [`Error::InvalidStrategyInterface`].
+pub(crate) fn validate_interface(env: &Env, strategy: &Address) -> Result<(), Error> {
+    if probe_i128(env, strategy, "total_balance") && probe_i128(env, strategy, "accrued_yield") {
+        Ok(())
+    } else {
+        Err(Error::InvalidStrategyInterface)
+    }
+}
+
 /// Add `strategy` to the whitelist. Admin only.
 pub(crate) fn approve(env: &Env, strategy: Address) -> Result<(), Error> {
     require_admin(env)?;
+    validate_interface(env, &strategy)?;
     let key = DataKey::ApprovedStrategy(strategy.clone());
     env.storage().persistent().set(&key, &true);
     persist_yield_ttl(env, &key);

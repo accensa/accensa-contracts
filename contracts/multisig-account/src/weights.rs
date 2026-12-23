@@ -41,6 +41,17 @@ use crate::{DataKey, Error};
 /// signer registered through the constructor or signer rotation.
 pub const DEFAULT_SIGNER_WEIGHT: u32 = 1;
 
+/// Ledgers the signer list and each weight entry stay live after a write,
+/// ~30 days at ~5 s per ledger. The same window as `accensa_common`'s
+/// `DEFAULT_TTL_BUMP`, which this crate does not depend on.
+///
+/// Both entries are extended to this on every write, as approvals are in
+/// [`crate::ttl`]. An archived weight entry reads as
+/// [`DEFAULT_SIGNER_WEIGHT`] in `__check_auth`'s tally, silently changing
+/// that signer's voting power. An archived list reads as empty, so
+/// [`total_weight`] drops to 0 and every governance change is refused.
+pub(crate) const SIGNER_ENTRY_TTL_LEDGERS: u32 = 518_400;
+
 /// The registered signers, in registration order.
 ///
 /// Soroban storage cannot be iterated, so the aggregate weight needs a
@@ -57,9 +68,13 @@ pub fn signer_list(env: &Env) -> Vec<Address> {
 /// Persist `signers` as the authoritative signer list backing
 /// [`signer_list`] and [`total_weight`]. A storage write; infallible.
 pub(crate) fn store_signer_list(env: &Env, signers: &Vec<Address>) {
-    env.storage()
-        .persistent()
-        .set(&DataKey::SignerList, signers);
+    let storage = env.storage().persistent();
+    storage.set(&DataKey::SignerList, signers);
+    storage.extend_ttl(
+        &DataKey::SignerList,
+        SIGNER_ENTRY_TTL_LEDGERS,
+        SIGNER_ENTRY_TTL_LEDGERS,
+    );
 }
 
 /// A registered signer's weight ([`DEFAULT_SIGNER_WEIGHT`] when unset).
@@ -75,9 +90,10 @@ pub fn signer_weight(env: &Env, signer: &Address) -> u32 {
 /// responsible for the governance checks (auth, registration, `total >=
 /// threshold`) before writing.
 pub(crate) fn store_signer_weight(env: &Env, signer: &Address, weight: u32) {
-    env.storage()
-        .persistent()
-        .set(&DataKey::SignerWeight(signer.clone()), &weight);
+    let key = DataKey::SignerWeight(signer.clone());
+    let storage = env.storage().persistent();
+    storage.set(&key, &weight);
+    storage.extend_ttl(&key, SIGNER_ENTRY_TTL_LEDGERS, SIGNER_ENTRY_TTL_LEDGERS);
 }
 
 /// Delete `signer`'s stored weight so [`signer_weight`] falls back to
@@ -314,7 +330,7 @@ mod tests {
     use crate::testutils::make_auth_entry_with_nonce;
     use crate::{MultisigAccount, MultisigAccountClient};
     use soroban_sdk::{
-        testutils::Address as _,
+        testutils::{storage::Persistent as _, Address as _, Ledger as _},
         token::{StellarAssetClient, TokenClient},
         vec, Address, Env, IntoVal, Val,
     };
@@ -386,6 +402,41 @@ mod tests {
                 .try_transfer(&self.account, &to, &amount)
                 .is_ok()
         }
+    }
+
+    #[test]
+    fn a_rotation_extends_the_signer_list_and_weight_entries() {
+        let f = setup();
+        // Let the entries written at setup age, then rotate.
+        f.env.ledger().with_mut(|l| l.sequence_number += 1_000);
+        let s4 = Address::generate(&f.env);
+        f.client.rotate_signers_and_threshold(
+            &vec![&f.env, s4.clone()],
+            &vec![&f.env, f.s3.clone()],
+            &3,
+        );
+
+        let ttl = |key: &DataKey| {
+            f.env
+                .as_contract(&f.account, || f.env.storage().persistent().get_ttl(key))
+        };
+        assert_eq!(ttl(&DataKey::SignerList), SIGNER_ENTRY_TTL_LEDGERS);
+        assert_eq!(ttl(&DataKey::SignerWeight(s4)), SIGNER_ENTRY_TTL_LEDGERS);
+    }
+
+    #[test]
+    fn setting_a_weight_extends_its_entry() {
+        let f = setup();
+        f.env.ledger().with_mut(|l| l.sequence_number += 1_000);
+        f.client.set_signer_weight(&f.s2, &2);
+
+        let ttl = f.env.as_contract(&f.account, || {
+            f.env
+                .storage()
+                .persistent()
+                .get_ttl(&DataKey::SignerWeight(f.s2.clone()))
+        });
+        assert_eq!(ttl, SIGNER_ENTRY_TTL_LEDGERS);
     }
 
     #[test]

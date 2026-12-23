@@ -12,7 +12,7 @@
 //! `expires_at_ledger`.
 
 use accensa_common::Error;
-use soroban_sdk::{contracttype, Bytes, BytesN, Env};
+use soroban_sdk::{contracttype, xdr::ToXdr, Address, Bytes, BytesN, Env};
 
 /// Delegation certificate authorizing an ephemeral key to sign state updates
 /// on behalf of a master cold wallet key.
@@ -31,9 +31,11 @@ pub struct DelegationCertificate {
 
 impl DelegationCertificate {
     /// Domain separator and canonical byte serialization for certificate signing.
-    pub fn payload(&self, env: &Env) -> Bytes {
+    /// V2 includes the deployment address as XDR. Reissue v1 certificates.
+    pub fn payload(&self, env: &Env, contract: &Address) -> Bytes {
         let mut buf = Bytes::new(env);
-        buf.extend_from_slice(b"accensa:delegation:v1");
+        buf.extend_from_slice(b"accensa:delegation:v2");
+        buf.append(&contract.clone().to_xdr(env));
         buf.extend_from_slice(&self.master_pubkey.to_array());
         buf.extend_from_slice(&self.ephemeral_pubkey.to_array());
         buf.extend_from_slice(&self.expires_at_ledger.to_be_bytes());
@@ -50,6 +52,12 @@ impl DelegationCertificate {
         expected_master: &BytesN<32>,
         expected_channel_id: u64,
     ) -> Result<(), Error> {
+        // A zero expiration is not a valid ledger height: reject it as a
+        // structural precondition before any signature verification.
+        if self.expires_at_ledger == 0 {
+            return Err(Error::InvalidAmount);
+        }
+
         // Master public key must match expected channel master
         if self.master_pubkey != *expected_master {
             return Err(Error::Unauthorized);
@@ -66,7 +74,7 @@ impl DelegationCertificate {
         }
 
         // Verify master key's signature over canonical certificate payload
-        let payload = self.payload(env);
+        let payload = self.payload(env, &env.current_contract_address());
         env.crypto()
             .ed25519_verify(&self.master_pubkey, &payload, cert_signature);
 

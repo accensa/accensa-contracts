@@ -43,6 +43,7 @@ pub enum DataKey {
 ///
 /// - `answered_in_round < round_id` → incomplete round.
 /// - `updated_at == 0` or `answer <= 0` → incomplete round.
+/// - `started_at > updated_at` (answered before it started) → incomplete round.
 /// - `max_staleness_ledgers > 0` and the round is older than that many
 ///   ledgers → stale.
 pub fn validate_round(
@@ -50,7 +51,11 @@ pub fn validate_round(
     current_ledger: u32,
     max_staleness_ledgers: u32,
 ) -> Result<i128, crate::Error> {
-    if round.answered_in_round < round.round_id || round.updated_at == 0 || round.answer <= 0 {
+    if round.answered_in_round < round.round_id
+        || round.updated_at == 0
+        || round.answer <= 0
+        || round.started_at > round.updated_at
+    {
         return Err(crate::Error::IncompleteRound);
     }
     if max_staleness_ledgers > 0
@@ -69,8 +74,24 @@ pub fn set_round_data(env: &Env, round: &RoundData) -> Result<(), crate::Error> 
         .get(&DataKey::Admin)
         .ok_or(crate::Error::NotInitialized)?;
     admin.require_auth();
-    if round.answered_in_round < round.round_id || round.updated_at == 0 || round.answer <= 0 {
+    if round.answered_in_round < round.round_id
+        || round.updated_at == 0
+        || round.answer <= 0
+        || round.started_at > round.updated_at
+    {
         return Err(crate::Error::IncompleteRound);
+    }
+    // Reject a future-dated round (#1135). A round stamped past the current
+    // ledger would pass the staleness arithmetic
+    // (`updated_at + max_staleness_ledgers < current_ledger`) for a long time,
+    // so the feed would freeze on that one answer while every read reports it
+    // fresh. A round at the current ledger is fine.
+    //
+    // Guarding the write is sufficient: `set_round_data` is the only writer, so
+    // a stored round can never be future-dated and `validate_round` keeps its
+    // staleness arithmetic unchanged, trusting this guard.
+    if round.updated_at > env.ledger().sequence() {
+        return Err(crate::Error::FutureRound);
     }
     // Monotonic rounds only; replaying an old round is rejected.
     let latest: u64 = env

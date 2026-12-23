@@ -22,7 +22,7 @@ fn setup(env: &Env) -> (GovernanceClient<'static>, Address, Address, Address) {
     env.mock_all_auths();
     let member = Address::generate(env);
     let members = Vec::from_array(env, [member.clone()]);
-    let deposits = Vec::from_array(env, [1u64]);
+    let deposits = Vec::from_array(env, [1i128]);
     let gov_id = env.register(Governance, (members, deposits, 6000u32, 100u32));
     let gov = GovernanceClient::new(env, &gov_id);
 

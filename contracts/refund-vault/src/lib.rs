@@ -7,7 +7,7 @@ use accensa_common::{
 };
 use soroban_sdk::{
     contract, contractevent, contractimpl, contractmeta, contracttype, token, xdr::ToXdr, Address,
-    Bytes, BytesN, ContractExecutable, Env, Symbol, Vec,
+    Bytes, BytesN, ContractExecutable, Env, String, Symbol, Vec,
 };
 
 contractmeta!(key = "name", val = "RefundVault");
@@ -1161,6 +1161,13 @@ impl RefundVault {
 
         extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
         Ok(())
+    }
+
+    /// The package version this contract was built from, the same value
+    /// `contractmeta!` records. No auth: read-only, and callable before
+    /// initialization, so a deployment can be checked against its source.
+    pub fn get_version(env: Env) -> String {
+        String::from_str(&env, env!("CARGO_PKG_VERSION"))
     }
 
     /// `initialize` alias of [`__constructor`](Self::__constructor) for
@@ -2454,6 +2461,10 @@ impl RefundVault {
         if !strategy::is_approved(&env, &strategy) {
             return Err(Error::StrategyNotApproved);
         }
+        // Re-check the interface before any tokens leave the vault, so a
+        // whitelisted address that no longer (or never did) implement the
+        // strategy interface cannot trap the transferred float.
+        strategy::validate_interface(&env, &strategy)?;
 
         let token_addr: Address = env
             .storage()

@@ -94,12 +94,13 @@ impl Setup {
     }
 
     /// Sender-signed unilateral state, as used by `close_channel`/`dispute`.
-    fn sign_update(&self, state: &StateUpdate) -> BytesN<64> {
+    fn sign_update(&self, channel_id: u64, state: &StateUpdate) -> BytesN<64> {
         let pk = pubkey(&self.env, &self.sender_sk).to_array();
-        let mut msg = [0u8; 56];
+        let mut msg = [0u8; 64];
         msg[..32].copy_from_slice(&pk);
-        msg[32..40].copy_from_slice(&state.nonce.to_be_bytes());
-        msg[40..56].copy_from_slice(&state.balance.to_be_bytes());
+        msg[32..40].copy_from_slice(&channel_id.to_be_bytes());
+        msg[40..48].copy_from_slice(&state.nonce.to_be_bytes());
+        msg[48..64].copy_from_slice(&state.balance.to_be_bytes());
         BytesN::from_array(&self.env, &self.sender_sk.sign(&msg).to_bytes())
     }
 
@@ -176,12 +177,12 @@ fn mutual_close_bypasses_an_active_dispute_window() {
         balance: 200,
     };
     s.client
-        .close_channel(&id, &update, &s.sign_update(&update));
+        .close_channel(&id, &update, &s.sign_update(id, &update));
     let newer = StateUpdate {
         nonce: 2,
         balance: 400,
     };
-    s.client.dispute(&id, &newer, &s.sign_update(&newer));
+    s.client.dispute(&id, &newer, &s.sign_update(id, &newer));
     assert_eq!(s.client.get_channel(&id).phase, ChannelPhase::Disputed);
     assert_eq!(
         s.client.try_finalize_dispute(&id),
@@ -300,7 +301,7 @@ fn finalized_channel_cannot_be_mutually_closed() {
         balance: 100,
     };
     s.client
-        .close_channel(&id, &update, &s.sign_update(&update));
+        .close_channel(&id, &update, &s.sign_update(id, &update));
     s.env
         .ledger()
         .with_mut(|l| l.sequence_number += CHALLENGE + 1);
@@ -477,7 +478,7 @@ fn set_bounty_needs_an_existing_channel_that_is_not_finalized() {
         balance: 100,
     };
     s.client
-        .close_channel(&id, &update, &s.sign_update(&update));
+        .close_channel(&id, &update, &s.sign_update(id, &update));
     s.env
         .ledger()
         .with_mut(|l| l.sequence_number += CHALLENGE + 1);
@@ -510,7 +511,7 @@ fn set_bounty_keeps_the_recorded_watchtower_when_the_reward_changes() {
     s.env.as_contract(&s.contract, || {
         assert_eq!(watchtower::reward_bps(&s.env, id), 1_500);
         let stored: Option<watchtower::WatchtowerBounty> =
-            s.env.storage().instance().get(&DataKey::Bounty(id));
+            s.env.storage().persistent().get(&DataKey::Bounty(id));
         assert_eq!(
             stored,
             Some(watchtower::WatchtowerBounty {
@@ -528,4 +529,49 @@ fn only_the_receiver_can_set_the_bounty() {
     let id = s.open();
     s.env.set_auths(&[]);
     s.client.set_watchtower_bounty(&id, &1_000);
+}
+
+#[test]
+fn mutual_close_is_refused_while_a_hop_is_pending() {
+    let s = setup();
+    let id = s.open();
+    let hash = BytesN::from_array(&s.env, &[9u8; 32]);
+    let htlc_id = s.client.add_htlc(&id, &hash, &250, &50, &None);
+    let state = s.final_state(id, 700, 300);
+    let sender_sig = s.sign(&s.sender_sk, &state);
+    let receiver_sig = s.sign(&s.receiver_sk, &state);
+
+    assert_eq!(
+        s.client
+            .try_mutual_close(&state, &sender_sig, &receiver_sig),
+        Err(Ok(Error::InsufficientChannelBalance))
+    );
+    assert_eq!(s.balance(&s.contract), DEPOSIT);
+    assert_eq!(s.balance(&s.receiver), 0);
+
+    // Once the hop times out and is refunded, the same close settles.
+    s.env.ledger().with_mut(|l| l.sequence_number += 51);
+    s.client.refund_htlc(&id, &htlc_id);
+    s.client.mutual_close(&state, &sender_sig, &receiver_sig);
+    assert_eq!(s.balance(&s.receiver), 700);
+    assert_eq!(s.balance(&s.sender), 300);
+}
+
+#[test]
+fn mutual_close_is_refused_while_a_hashlock_payment_is_pending() {
+    let s = setup();
+    let id = s.open();
+    let hash = BytesN::from_array(&s.env, &[9u8; 32]);
+    s.client.add_hashlock_payment(&id, &hash, &250);
+    let state = s.final_state(id, 700, 300);
+
+    assert_eq!(
+        s.client.try_mutual_close(
+            &state,
+            &s.sign(&s.sender_sk, &state),
+            &s.sign(&s.receiver_sk, &state),
+        ),
+        Err(Ok(Error::InsufficientChannelBalance))
+    );
+    assert_eq!(s.balance(&s.contract), DEPOSIT);
 }

@@ -10,13 +10,23 @@ pub fn validate_fee_cap(_env: &Env, fee_bps: u32) -> Result<(), Error> {
     Ok(())
 }
 
-#[allow(dead_code)]
-pub fn extract_fee(_env: &Env, amount: i128, tier: u32) -> i128 {
-    let fee_bps = match tier {
-        1 => 300,         // 3%
-        2 => 200,         // 2%
-        3 => 100,         // 1%
-        _ => MAX_FEE_BPS, // 5% default
-    };
-    (amount * (fee_bps as i128)) / 10000
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The cap is inclusive: exactly `MAX_FEE_BPS` is allowed, one more is not.
+    #[test]
+    fn fee_cap_boundaries() {
+        let env = Env::default();
+        assert_eq!(validate_fee_cap(&env, 0), Ok(()));
+        assert_eq!(validate_fee_cap(&env, MAX_FEE_BPS), Ok(()));
+        assert_eq!(
+            validate_fee_cap(&env, MAX_FEE_BPS + 1),
+            Err(Error::FeeExceedsHardcap)
+        );
+        assert_eq!(
+            validate_fee_cap(&env, u32::MAX),
+            Err(Error::FeeExceedsHardcap)
+        );
+    }
 }

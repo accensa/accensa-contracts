@@ -26,10 +26,13 @@ use soroban_sdk::{contracttype, BytesN, Env};
 /// Number of nonces covered by one bitmap window (256 bits = 32 bytes).
 pub const WINDOW_SIZE: u64 = 256;
 
-/// A 256-nonce sliding consumption window.
+/// A 256-nonce sliding consumption window bound to one channel.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NonceWindow {
+    /// Channel this window belongs to. Included in the state digest so a
+    /// signature from one channel lifecycle cannot be replayed on another.
+    pub channel_id: u64,
     /// First nonce covered by the bitmap; always a multiple of
     /// [`WINDOW_SIZE`].
     pub base: u64,
@@ -40,9 +43,11 @@ pub struct NonceWindow {
 }
 
 impl NonceWindow {
-    /// A window covering nonces `0..256`, nothing consumed yet.
-    pub fn empty(env: &Env) -> Self {
+    /// A fresh window for `channel_id` covering nonces `0..256`, nothing
+    /// consumed yet.
+    pub fn empty(env: &Env, channel_id: u64) -> Self {
         Self {
+            channel_id,
             base: 0,
             bitmap: BytesN::from_array(env, &[0u8; 32]),
         }
@@ -105,7 +110,7 @@ mod tests {
     #[test]
     fn test_fresh_window_consumes_in_any_order() {
         let env = Env::default();
-        let mut w = NonceWindow::empty(&env);
+        let mut w = NonceWindow::empty(&env, 1);
         assert!(!w.is_consumed(7));
 
         w.consume(&env, 5).unwrap();
@@ -123,7 +128,7 @@ mod tests {
     #[test]
     fn test_replay_of_consumed_nonce_fails() {
         let env = Env::default();
-        let mut w = NonceWindow::empty(&env);
+        let mut w = NonceWindow::empty(&env, 1);
         w.consume(&env, 9).unwrap();
         assert_eq!(w.consume(&env, 9), Err(Error::StaleState));
         assert!(w.is_consumed(9));
@@ -132,7 +137,7 @@ mod tests {
     #[test]
     fn test_out_of_order_arrival_does_not_block_siblings() {
         let env = Env::default();
-        let mut w = NonceWindow::empty(&env);
+        let mut w = NonceWindow::empty(&env, 1);
         // 8 arrives first; 1..=7 are still free.
         w.consume(&env, 8).unwrap();
         for n in 1..8u64 {
@@ -144,7 +149,7 @@ mod tests {
     #[test]
     fn test_window_bit_exhaustion_slides_forward() {
         let env = Env::default();
-        let mut w = NonceWindow::empty(&env);
+        let mut w = NonceWindow::empty(&env, 1);
         for n in 0..WINDOW_SIZE {
             w.consume(&env, n).unwrap();
         }
@@ -170,7 +175,7 @@ mod tests {
     #[test]
     fn test_slide_preserves_in_window_bits() {
         let env = Env::default();
-        let mut w = NonceWindow::empty(&env);
+        let mut w = NonceWindow::empty(&env, 1);
         w.consume(&env, 300).unwrap();
         assert_eq!(w.base, 256);
         // 300 landed in the new window; 301 is fresh, 300 is not.

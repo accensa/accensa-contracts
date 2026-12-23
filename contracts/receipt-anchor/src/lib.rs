@@ -9,7 +9,7 @@ pub mod zk_verifier;
 use accensa_common::Error;
 use soroban_sdk::{
     contract, contractclient, contractevent, contractimpl, contractmeta, contracttype, Address,
-    BytesN, ContractExecutable, Env, InvokeError, Vec,
+    BytesN, ContractExecutable, Env, InvokeError, String, Vec,
 };
 pub use zk_verifier::{VerifyingKey, ZkProof};
 
@@ -53,9 +53,6 @@ pub enum DataKey {
     /// The installed `ReceiptShard` wasm hash, set at `initialize` and used by
     /// the router to deploy every subsequent storage shard.
     ShardWasmHash,
-    /// Admin-configured minimum interval, in seconds, between anchors.
-    /// `0` (the default) disables the check.
-    MinAnchorInterval,
     /// Maps a storage-shard index (`(batch_id-1) % SHARD_CAPACITY`, computed
     /// within a logical `shard_id`'s own stream) to the deployed storage
     /// shard's contract address. Keyed by `(logical shard_id, storage index)`
@@ -737,6 +734,13 @@ impl ReceiptAnchor {
             .unwrap_or_else(|| Vec::new(&env))
     }
 
+    /// The package version this contract was built from, the same value
+    /// `contractmeta!` records. No auth: read-only, and callable before
+    /// initialization, so a deployment can be checked against its source.
+    pub fn get_version(env: Env) -> String {
+        String::from_str(&env, env!("CARGO_PKG_VERSION"))
+    }
+
     /// Returns the number of batches anchored for `shard_id`. Returns `0` for
     /// an as-yet-unused shard once the contract is initialized; `NotInitialized`
     /// before the contract itself has been initialized.
@@ -780,6 +784,11 @@ impl ReceiptAnchor {
             return Err(Error::InvalidRateLimitConfig);
         }
 
+        Self::write_rate_limit(&env, &config);
+        Ok(())
+    }
+
+    fn write_rate_limit(env: &Env, config: &RateLimitConfig) {
         // Capture the configuration in force before the overwrite so the event
         // can carry both sides of the change.
         let previous: RateLimitConfig = env
@@ -793,7 +802,7 @@ impl ReceiptAnchor {
 
         env.storage()
             .instance()
-            .set(&DataKey::RateLimitConfig, &config);
+            .set(&DataKey::RateLimitConfig, config);
 
         RateLimitUpdatedEvent {
             previous_burst_capacity: previous.burst_capacity,
@@ -802,9 +811,7 @@ impl ReceiptAnchor {
             new_refill_interval_secs: config.refill_interval_secs,
             ledger: env.ledger().sequence(),
         }
-        .publish(&env);
-
-        Ok(())
+        .publish(env);
     }
 
     /// Sets the minimum interval (in seconds) between consecutive anchors.
@@ -828,15 +835,13 @@ impl ReceiptAnchor {
             return Err(Error::InvalidAmount);
         }
 
-        let previous: u32 = env
-            .storage()
-            .instance()
-            .get(&DataKey::MinAnchorInterval)
-            .unwrap_or(0);
-
-        env.storage()
-            .instance()
-            .set(&DataKey::MinAnchorInterval, &interval);
+        // Compatibility API: configure the same bucket that anchor_batch reads.
+        let previous = Self::get_min_anchor_interval(env.clone());
+        let config = RateLimitConfig {
+            burst_capacity: u32::from(interval != 0),
+            refill_interval_secs: interval,
+        };
+        Self::write_rate_limit(&env, &config);
 
         AnchorIntervalUpdatedEvent {
             previous_interval: previous,
@@ -848,12 +853,14 @@ impl ReceiptAnchor {
         Ok(())
     }
 
-    /// Returns the current minimum anchor interval in seconds (read-only).
+    /// Only a single-token bucket guarantees a minimum gap between anchors.
     pub fn get_min_anchor_interval(env: Env) -> u32 {
-        env.storage()
-            .instance()
-            .get(&DataKey::MinAnchorInterval)
-            .unwrap_or(0)
+        let config = Self::get_anchor_rate_limit(env);
+        if config.burst_capacity == 1 {
+            config.refill_interval_secs
+        } else {
+            0
+        }
     }
 
     /// Sets the token asset in which every shard this router deploys pays
@@ -1059,6 +1066,10 @@ impl ReceiptAnchor {
 
         Self::refill_bucket(&mut state, now, config);
         state.tokens = state.tokens.saturating_sub(1);
+        // A token carried over from a larger burst may predate this anchor.
+        if config.burst_capacity == 1 {
+            state.last_refill = now;
+        }
         env.storage().persistent().set(key, &state);
         env.storage()
             .persistent()
@@ -1071,6 +1082,8 @@ impl ReceiptAnchor {
     /// least one token was actually earned, so sub-interval time is never
     /// discarded while the bucket is still empty.
     fn refill_bucket(state: &mut BucketState, now: u64, config: &RateLimitConfig) {
+        // A smaller burst takes effect even before the next refill.
+        state.tokens = state.tokens.min(config.burst_capacity);
         let elapsed = now.saturating_sub(state.last_refill);
         if elapsed >= config.refill_interval_secs as u64 {
             let refilled = elapsed / config.refill_interval_secs as u64;
@@ -1342,6 +1355,8 @@ impl ReceiptAnchor {
     }
 }
 
+#[cfg(test)]
+mod event_specs;
 #[cfg(test)]
 mod fuzz_test;
 #[cfg(test)]

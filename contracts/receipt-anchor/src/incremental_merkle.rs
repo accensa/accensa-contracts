@@ -74,7 +74,16 @@ fn set_slot(frontier: &mut Bytes, level: u32, node: &[u8; 32]) {
 }
 
 /// Root of a non-empty tree of `count` leaves described by `frontier`.
-fn compute_root(frontier: &Bytes, count: u64) -> [u8; 32] {
+///
+/// `frontier` is the packed frontier stored in [`IncrementalTree::frontier`]
+/// (32 bytes per level, slot `i` at offset `32 * i`). `count` is the number
+/// of leaves inserted so far and must be in `1..=MAX_LEAVES`.
+///
+/// The result follows the ADR-001 batch convention: sorted-pair SHA-256 with
+/// the final node of an odd level paired with itself. It is therefore equal to
+/// the batch root of the same leaves, and to `merkle::fold_proof` over any
+/// valid proof for a leaf in the tree.
+pub fn compute_root(frontier: &Bytes, count: u64) -> [u8; 32] {
     // `partial` is the right-most, incomplete node at the current level (if
     // any): the fold of every leaf past the last complete subtree.
     let mut partial: Option<[u8; 32]> = None;

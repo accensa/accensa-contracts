@@ -41,6 +41,9 @@ pub enum Error {
     NoData = 6,
     /// `round_id` is not newer than the latest stored round.
     StaleRoundId = 7,
+    /// `updated_at` is ahead of the current ledger. A future-dated round would
+    /// read as fresh for a long time, freezing the feed on one answer (#1135).
+    FutureRound = 8,
 }
 
 #[contract]
@@ -49,10 +52,15 @@ pub struct ChainlinkConsumer;
 #[contractimpl]
 impl ChainlinkConsumer {
     /// Bind this instance to `admin`, the relayer allowed to push rounds.
+    ///
+    /// `admin` must authorize the call, so nobody can bind an address they
+    /// do not control. Call this in the same transaction as the deployment:
+    /// the first caller can still bind an address of its own.
     pub fn initialize(env: Env, admin: Address) -> Result<(), Error> {
         if env.storage().instance().has(&chainlink::DataKey::Admin) {
             return Err(Error::AlreadyInitialized);
         }
+        admin.require_auth();
         env.storage()
             .instance()
             .set(&chainlink::DataKey::Admin, &admin);

@@ -5,7 +5,7 @@ extern crate std;
 use super::*;
 use ed25519_dalek::{Signer, SigningKey};
 use soroban_sdk::{
-    testutils::{Address as _, Events as _, Ledger},
+    testutils::{storage::Persistent as _, Address as _, Events as _, Ledger},
     token::{StellarAssetClient, TokenClient},
     Address, BytesN, Env, Event,
 };
@@ -48,11 +48,12 @@ fn setup() -> Setup {
 }
 
 impl Setup {
-    fn sign(&self, nonce: u64, balance: i128) -> BytesN<64> {
-        let mut msg = [0u8; 56];
+    fn sign(&self, channel_id: u64, nonce: u64, balance: i128) -> BytesN<64> {
+        let mut msg = [0u8; 64];
         msg[..32].copy_from_slice(&self.pk.to_array());
-        msg[32..40].copy_from_slice(&nonce.to_be_bytes());
-        msg[40..56].copy_from_slice(&balance.to_be_bytes());
+        msg[32..40].copy_from_slice(&channel_id.to_be_bytes());
+        msg[40..48].copy_from_slice(&nonce.to_be_bytes());
+        msg[48..64].copy_from_slice(&balance.to_be_bytes());
         BytesN::from_array(&self.env, &self.sk.sign(&msg).to_bytes())
     }
 
@@ -83,15 +84,21 @@ fn watchtower_is_paid_from_recovered_balance() {
 
     // Sender closes with a stale (low) balance.
     let s1 = s.state(1, 100);
-    s.client.close_channel(&channel_id, &s1, &s.sign(1, 100));
+    s.client
+        .close_channel(&channel_id, &s1, &s.sign(channel_id, 1, 100));
     // Receiver disputes with a newer balance.
     let s2 = s.state(2, 300);
-    s.client.dispute(&channel_id, &s2, &s.sign(2, 300));
+    s.client
+        .dispute(&channel_id, &s2, &s.sign(channel_id, 2, 300));
 
     // Watchtower submits the newest state on the receiver's behalf.
     let s3 = s.state(3, 500);
-    s.client
-        .watchtower_counter_evidence(&channel_id, &s3, &s.sign(3, 500), &watchtower);
+    s.client.watchtower_counter_evidence(
+        &channel_id,
+        &s3,
+        &s.sign(channel_id, 3, 500),
+        &watchtower,
+    );
 
     // Finalize once the dispute window elapses.
     s.env.ledger().set_sequence_number(101);
@@ -116,15 +123,44 @@ fn bounty_without_watchtower_pays_receiver_in_full() {
     s.client.set_watchtower_bounty(&channel_id, &1_000);
 
     let s1 = s.state(1, 100);
-    s.client.close_channel(&channel_id, &s1, &s.sign(1, 100));
+    s.client
+        .close_channel(&channel_id, &s1, &s.sign(channel_id, 1, 100));
     let s2 = s.state(2, 400);
-    s.client.dispute(&channel_id, &s2, &s.sign(2, 400));
+    s.client
+        .dispute(&channel_id, &s2, &s.sign(channel_id, 2, 400));
 
     s.env.ledger().set_sequence_number(101);
     s.client.finalize_dispute(&channel_id);
 
     assert_eq!(s.balance(&s.receiver), 400);
     assert_eq!(s.balance(&s.sender), 1_000_000 - 1_000 + 600);
+}
+
+/// Each channel's bounty is its own persistent entry, kept alive for the
+/// channel TTL, and none of them sits in the instance entry every call loads.
+#[test]
+fn bounties_live_outside_the_instance_one_entry_per_channel() {
+    let s = setup();
+    let first = s.open(1_000, 100);
+    let second = s.open(2_000, 100);
+    s.client.set_watchtower_bounty(&first, &500);
+    s.client.set_watchtower_bounty(&second, &1_500);
+
+    assert_eq!(s.client.get_watchtower_bounty(&first), 500);
+    assert_eq!(s.client.get_watchtower_bounty(&second), 1_500);
+    s.env.as_contract(&s.client.address, || {
+        for (id, bps) in [(first, 500), (second, 1_500)] {
+            let key = DataKey::Bounty(id);
+            assert!(!s.env.storage().instance().has(&key));
+            let stored: Option<crate::watchtower::WatchtowerBounty> =
+                s.env.storage().persistent().get(&key);
+            assert_eq!(stored.map(|b| b.reward_bps), Some(bps));
+            assert_eq!(
+                s.env.storage().persistent().get_ttl(&key),
+                crate::TTL_EXTEND
+            );
+        }
+    });
 }
 
 #[test]
@@ -160,7 +196,10 @@ fn bounty_set_and_reset_events_assert_exact_shape() {
     // Verify storage under Bounty key matches
     let stored_initial: Option<crate::watchtower::WatchtowerBounty> =
         s.env.as_contract(&contract, || {
-            s.env.storage().instance().get(&DataKey::Bounty(channel_id))
+            s.env
+                .storage()
+                .persistent()
+                .get(&DataKey::Bounty(channel_id))
         });
     assert_eq!(
         stored_initial,
@@ -184,7 +223,10 @@ fn bounty_set_and_reset_events_assert_exact_shape() {
 
     let stored_reset: Option<crate::watchtower::WatchtowerBounty> =
         s.env.as_contract(&contract, || {
-            s.env.storage().instance().get(&DataKey::Bounty(channel_id))
+            s.env
+                .storage()
+                .persistent()
+                .get(&DataKey::Bounty(channel_id))
         });
     assert_eq!(
         stored_reset,
@@ -208,7 +250,10 @@ fn watchtower_reward_event_matches_balance_and_pins_bounty_key_lifecycle() {
     // Before counter-evidence, watchtower is None in storage
     let stored_before: Option<crate::watchtower::WatchtowerBounty> =
         s.env.as_contract(&contract, || {
-            s.env.storage().instance().get(&DataKey::Bounty(channel_id))
+            s.env
+                .storage()
+                .persistent()
+                .get(&DataKey::Bounty(channel_id))
         });
     assert_eq!(
         stored_before,
@@ -220,18 +265,27 @@ fn watchtower_reward_event_matches_balance_and_pins_bounty_key_lifecycle() {
 
     // Channel transitions: close, dispute, then watchtower counter-evidence
     let s1 = s.state(1, 100);
-    s.client.close_channel(&channel_id, &s1, &s.sign(1, 100));
+    s.client
+        .close_channel(&channel_id, &s1, &s.sign(channel_id, 1, 100));
     let s2 = s.state(2, 300);
-    s.client.dispute(&channel_id, &s2, &s.sign(2, 300));
+    s.client
+        .dispute(&channel_id, &s2, &s.sign(channel_id, 2, 300));
 
     let s3 = s.state(3, 500);
-    s.client
-        .watchtower_counter_evidence(&channel_id, &s3, &s.sign(3, 500), &watchtower);
+    s.client.watchtower_counter_evidence(
+        &channel_id,
+        &s3,
+        &s.sign(channel_id, 3, 500),
+        &watchtower,
+    );
 
     // After counter-evidence accepted, watchtower field is recorded in storage
     let stored_after_counter: Option<crate::watchtower::WatchtowerBounty> =
         s.env.as_contract(&contract, || {
-            s.env.storage().instance().get(&DataKey::Bounty(channel_id))
+            s.env
+                .storage()
+                .persistent()
+                .get(&DataKey::Bounty(channel_id))
         });
     assert_eq!(
         stored_after_counter,
@@ -272,7 +326,10 @@ fn watchtower_reward_event_matches_balance_and_pins_bounty_key_lifecycle() {
     // Post-payment state under Bounty key: watchtower is cleared to None (one-shot), reward_bps preserved
     let stored_post_payment: Option<crate::watchtower::WatchtowerBounty> =
         s.env.as_contract(&contract, || {
-            s.env.storage().instance().get(&DataKey::Bounty(channel_id))
+            s.env
+                .storage()
+                .persistent()
+                .get(&DataKey::Bounty(channel_id))
         });
     assert_eq!(
         stored_post_payment,
@@ -281,4 +338,25 @@ fn watchtower_reward_event_matches_balance_and_pins_bounty_key_lifecycle() {
             watchtower: None,
         })
     );
+}
+
+/// A bounty can still be set on a closed channel while the receiver can dispute
+/// it, and no longer once the window has passed.
+#[test]
+fn bounty_on_a_closed_channel_needs_an_open_dispute_window() {
+    let s = setup();
+    let channel_id = s.open(1_000, 100);
+    let s1 = s.state(1, 100);
+    s.client
+        .close_channel(&channel_id, &s1, &s.sign(channel_id, 1, 100));
+
+    s.client.set_watchtower_bounty(&channel_id, &500);
+    assert_eq!(s.client.get_watchtower_bounty(&channel_id), 500);
+
+    s.env.ledger().with_mut(|l| l.sequence_number += 101);
+    assert_eq!(
+        s.client.try_set_watchtower_bounty(&channel_id, &1_000),
+        Err(Ok(Error::ChallengeExpired))
+    );
+    assert_eq!(s.client.get_watchtower_bounty(&channel_id), 500);
 }

@@ -10,16 +10,17 @@ pub struct SlashingConfig {
 /// Returns the slashing penalty `(amount * penalty) / 100` for `penalty` in
 /// `0..=100`.
 ///
-/// Rejects a negative `amount` and any `penalty > 100` with
-/// [`Error::InvalidAmount`]: a negative amount would turn a punitive call into
-/// a payout, and a misconfigured percentage must be visible to the caller
-/// rather than silently clamped to `100`. `amount == 0` returns `Ok(0)`.
+/// Rejects a negative `amount` with [`Error::InvalidAmount`] and any
+/// `penalty > 100` with [`Error::InvalidRatio`]: a negative amount would turn a
+/// punitive call into a payout, and a misconfigured percentage must be visible
+/// to the caller rather than silently clamped to `100`. `amount == 0` returns
+/// `Ok(0)`.
 pub fn calculate_slashing_penalty(_env: &Env, amount: i128, penalty: u32) -> Result<i128, Error> {
     if amount < 0 {
         return Err(Error::InvalidAmount);
     }
     if penalty > 100 {
-        return Err(Error::InvalidAmount);
+        return Err(Error::InvalidRatio);
     }
     if amount == 0 {
         return Ok(0);

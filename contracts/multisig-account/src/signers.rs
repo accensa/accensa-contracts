@@ -3,7 +3,7 @@
 //! Supports atomic multi-signer threshold reconfiguration in a single call
 //! to avoid intermediate insecure states when replacing signers.
 //!
-//! Validates invariant: 1 <= new_threshold <= total_active_signers.
+//! Validates invariant: 1 <= new_threshold <= total remaining signer weight.
 //! Prevents duplicate public keys and zeroed addresses.
 //! Emits SignersRotated audit event.
 //!
@@ -35,7 +35,7 @@ fn is_zero_address(env: &Env, addr: &Address) -> bool {
 /// # Parameters
 /// - `to_add`: new signers to add (must not already be signers)
 /// - `to_remove`: signers to remove (must be existing signers)
-/// - `new_threshold`: new threshold (must satisfy 1 <= threshold <= total_active_signers)
+/// - `new_threshold`: new threshold (must satisfy 1 <= threshold <= total remaining signer weight)
 ///
 /// # Returns
 /// `Ok(())` on success, or `Err` if validation fails.
@@ -52,14 +52,14 @@ pub fn rotate_signers_and_threshold(
 
     // Validate new_threshold: 1 <= new_threshold
     if new_threshold < 1 {
-        return Err(Error::InsufficientSignatures);
+        return Err(Error::ZeroThreshold);
     }
 
     // Check for duplicate addresses in to_add
     let mut seen_in_add = Vec::<Address>::new(env);
     for addr in to_add.iter() {
         if seen_in_add.contains(&addr) {
-            return Err(Error::InsufficientSignatures);
+            return Err(Error::DuplicateSignerAddition);
         }
         seen_in_add.push_back(addr);
     }
@@ -67,14 +67,14 @@ pub fn rotate_signers_and_threshold(
     // Can't both add and remove the same address
     for addr in to_remove.iter() {
         if seen_in_add.contains(&addr) {
-            return Err(Error::InsufficientSignatures);
+            return Err(Error::SignerAddRemoveConflict);
         }
     }
 
     // Reject zeroed addresses.
     for addr in to_add.iter().chain(to_remove.iter()) {
         if is_zero_address(env, &addr) {
-            return Err(Error::InsufficientSignatures);
+            return Err(Error::ZeroSignerAddress);
         }
     }
 
@@ -195,6 +195,37 @@ mod tests {
     }
 
     #[test]
+    fn rotation_reports_each_invalid_request() {
+        let (env, client, signer) = setup();
+        env.mock_all_auths();
+        let a = Address::generate(&env);
+        let empty = vec![&env];
+        for (add, remove, threshold, expected) in [
+            (empty.clone(), empty.clone(), 0, Error::ZeroThreshold),
+            (
+                vec![&env, a.clone(), a],
+                empty.clone(),
+                1,
+                Error::DuplicateSignerAddition,
+            ),
+            (
+                vec![&env, signer.clone()],
+                vec![&env, signer.clone()],
+                1,
+                Error::SignerAddRemoveConflict,
+            ),
+            (empty.clone(), empty, 2, Error::TotalWeightBelowThreshold),
+        ] {
+            assert_eq!(
+                client.try_rotate_signers_and_threshold(&add, &remove, &threshold),
+                Err(Ok(expected))
+            );
+        }
+        assert!(client.is_signer(&signer));
+        assert_eq!(client.get_threshold(), 1);
+    }
+
+    #[test]
     fn rotation_rejects_zero_addresses() {
         let (env, client, _) = setup();
         env.mock_all_auths();
@@ -202,7 +233,7 @@ mod tests {
             let zero = Address::from_str(&env, zero);
             assert_eq!(
                 client.try_rotate_signers_and_threshold(&vec![&env, zero], &vec![&env], &1),
-                Err(Ok(Error::InsufficientSignatures))
+                Err(Ok(Error::ZeroSignerAddress))
             );
         }
     }

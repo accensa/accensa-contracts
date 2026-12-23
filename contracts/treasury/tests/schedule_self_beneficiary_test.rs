@@ -2,7 +2,7 @@
 
 #![cfg(test)]
 
-use soroban_sdk::{testutils::Address as _, Address, Env};
+use soroban_sdk::{testutils::Address as _, token::StellarAssetClient, Address, Env};
 use treasury::{Error, Treasury, TreasuryClient};
 
 #[test]
@@ -47,6 +47,7 @@ fn add_schedule_succeeds_with_external_beneficiary() {
     let start: u64 = 1_000;
     let cliff: u64 = 100;
     let duration: u64 = 500;
+    StellarAssetClient::new(&env, &token).mint(&treasury, &total);
 
     // Normal schedule creation with external beneficiary succeeds
     client.add_schedule(&beneficiary, &total, &start, &cliff, &duration);

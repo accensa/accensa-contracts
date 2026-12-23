@@ -46,6 +46,7 @@ proptest! {
     ) {
         let env = test_env();
         let mut window = NonceWindow {
+            channel_id: 1,
             base,
             bitmap: soroban_sdk::BytesN::from_array(&env, &[0u8; 32]),
         };
@@ -124,6 +125,7 @@ proptest! {
     ) {
         let env = test_env();
         let mut window = NonceWindow {
+            channel_id: 1,
             base,
             bitmap: soroban_sdk::BytesN::from_array(&env, &[0u8; 32]),
         };
@@ -201,6 +203,7 @@ proptest! {
     ) {
         let env = test_env();
         let mut window = NonceWindow {
+            channel_id: 1,
             base: initial_base,
             bitmap: soroban_sdk::BytesN::from_array(&env, &[0u8; 32]),
         };
@@ -301,7 +304,7 @@ proptest! {
         actions in prop::collection::vec(window_action_strategy(), 1..=128),
     ) {
         let env = test_env();
-        let mut window = NonceWindow::empty(&env);
+        let mut window = NonceWindow::empty(&env, 1);
 
         let mut shadow_base = 0u64;
         let mut shadow_consumed_in_window = HashSet::new();

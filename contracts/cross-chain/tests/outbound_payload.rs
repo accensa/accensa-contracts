@@ -4,8 +4,8 @@
 
 extern crate std;
 
-use accensa_common::Error;
-use accensa_cross_chain::{
+use accensa_common::{events::PROTOCOL, Error};
+use cross_chain::{
     outbound::{execute_withdrawal_to_evm, OutboundBridgePayload, BRIDGE_TOPIC, WITHDRAW_ACTION},
     CrossChainBridge, CrossChainBridgeClient, EvmAddress,
 };
@@ -62,7 +62,7 @@ fn test_outbound_bridge_payload_wire_shape_and_event_pinning() {
             &env,
             (
                 contract_id.clone(),
-                (BRIDGE_TOPIC, WITHDRAW_ACTION, 1u64).into_val(&env),
+                (PROTOCOL, BRIDGE_TOPIC, WITHDRAW_ACTION).into_val(&env),
                 expected_payload.clone().into_val(&env)
             )
         ]

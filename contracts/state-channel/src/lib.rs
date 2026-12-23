@@ -318,7 +318,7 @@ impl StateChannel {
             dispute_extensions: 0,
             challenge_period: effective_challenge,
             sender_pubkey,
-            nonce_window: NonceWindow::empty(&env),
+            nonce_window: NonceWindow::empty(&env, channel_id),
         };
 
         env.storage()
@@ -1316,10 +1316,16 @@ impl StateChannel {
     }
 
     /// Build the canonical byte representation of a state update for signing.
+    ///
+    /// The payload is domain-separated by the channel id: signatures from an
+    /// earlier closed channel lifecycle cannot be replayed on a newly opened
+    /// channel, even when the parties and balances are identical.
     fn state_payload(env: &Env, channel: &Channel, state: &StateUpdate) -> Bytes {
         let mut buf = Bytes::new(env);
         // Sender public key (32 bytes)
         buf.extend_from_slice(&channel.sender_pubkey.to_array());
+        // Channel id (8 bytes, big-endian): binds the signature to this channel
+        buf.extend_from_slice(&channel.nonce_window.channel_id.to_be_bytes());
         // Nonce (8 bytes, big-endian)
         buf.extend_from_slice(&state.nonce.to_be_bytes());
         // Balance (16 bytes, big-endian i128)

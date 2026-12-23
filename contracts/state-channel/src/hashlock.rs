@@ -45,7 +45,7 @@
 //! Resolving releases exactly what it credited: the total locked never
 //! changes, matching `crate::htlc`'s invariant.
 
-use accensa_common::Error;
+use accensa_common::{storage::extend_instance_ttl, Error};
 use soroban_sdk::{contractevent, contracttype, Bytes, BytesN, Env};
 
 use crate::{ChannelPhase, DataKey};
@@ -272,6 +272,7 @@ pub(crate) fn resolve_payment(
     env.storage()
         .instance()
         .set(&DataKey::Channel(channel_id), &channel);
+    extend_instance_ttl(env, crate::TTL_THRESHOLD, crate::TTL_EXTEND);
 
     HashlockPaymentRevealedEvent {
         channel_id,
