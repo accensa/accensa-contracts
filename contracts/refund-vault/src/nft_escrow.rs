@@ -480,7 +480,7 @@ mod tests {
         let returned = h.vault.claim_nft(&h.merchant, &h.nft, &42);
         assert_eq!(returned, 42, "claim must return the exact token id");
         assert_eq!(holder(&h.env, &h.nft, 42), h.merchant);
-        assert!(h.vault.get_nft_escrow(&h.nft, &42).is_none());
+        assert!(!h.vault.get_nft_escrow(&h.nft, &42).is_some());
     }
 
     #[test]
@@ -491,7 +491,7 @@ mod tests {
         let returned = h.vault.refund_nft(&h.buyer, &h.nft, &99);
         assert_eq!(returned, 99, "refund must return the exact token id");
         assert_eq!(holder(&h.env, &h.nft, 99), h.buyer);
-        assert!(h.vault.get_nft_escrow(&h.nft, &99).is_none());
+        assert!(!h.vault.get_nft_escrow(&h.nft, &99).is_some());
     }
 
     #[test]
@@ -540,7 +540,7 @@ mod tests {
         let refunded = h.vault.refund_nft(&h.buyer, &h.nft, &token_id);
         assert_eq!(refunded, token_id);
         assert_eq!(holder(&h.env, &h.nft, token_id), h.buyer);
-        assert!(h.vault.get_nft_escrow(&h.nft, &token_id).is_none());
+        assert!(!h.vault.get_nft_escrow(&h.nft, &token_id).is_some());
 
         // A fresh escrow of the same id, claimed back to the merchant, must
         // still carry that exact id through.
@@ -614,7 +614,7 @@ mod tests {
         // The escrow is gone after the claim, and the NFT is back with the
         // merchant — the released token_id is the very one that was escrowed
         // under (nft, 42).
-        assert!(h.vault.get_nft_escrow(&h.nft, &42).is_none());
+        assert!(!h.vault.get_nft_escrow(&h.nft, &42).is_some());
         assert_eq!(MockNftClient::new(&h.env, &h.nft).owner(&42), h.merchant);
     }
 
@@ -646,7 +646,7 @@ mod tests {
         // The escrow is gone after the refund, and the NFT is back with the
         // buyer — the released token_id is the very one that was escrowed
         // under (nft, 99).
-        assert!(h.vault.get_nft_escrow(&h.nft, &99).is_none());
+        assert!(!h.vault.get_nft_escrow(&h.nft, &99).is_some());
         assert_eq!(MockNftClient::new(&h.env, &h.nft).owner(&99), h.buyer);
     }
 
@@ -686,7 +686,7 @@ mod tests {
 
         // The NFT was minted to the merchant but never moved into the vault.
         assert_eq!(holder(&h.env, &h.nft, 7), h.merchant);
-        assert!(h.vault.get_nft_escrow(&h.nft, &7).is_none());
+        assert!(!h.vault.get_nft_escrow(&h.nft, &7).is_some());
     }
 
     #[test]

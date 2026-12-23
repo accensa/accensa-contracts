@@ -182,12 +182,8 @@ pub(crate) fn submit(
     env.storage().persistent().set(&key, &proposal);
     // Threshold == extend_to: a freshly written entry is actually extended
     // past the network's minimum-persistent-TTL floor.
-    let ttl = OPTIMISTIC_CHALLENGE_WINDOW
-        .saturating_add(PROPOSAL_TTL_GRACE)
-        .min(u32::MAX.saturating_sub(env.ledger().sequence()));
-    if ttl > 0 {
-        env.storage().persistent().extend_ttl(&key, ttl, ttl);
-    }
+    let ttl = OPTIMISTIC_CHALLENGE_WINDOW.saturating_add(PROPOSAL_TTL_GRACE);
+    env.storage().persistent().extend_ttl(&key, ttl, ttl);
 
     OptimisticQueuedEvent {
         proposal_id: id,
