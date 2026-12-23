@@ -159,7 +159,15 @@ pub(crate) fn submit(
         + 1;
     env.storage().instance().set(&DataKey::OptimisticCount, &id);
 
-    let deadline = env.ledger().sequence() + OPTIMISTIC_CHALLENGE_WINDOW;
+    // Saturating so a submission near u32::MAX cannot wrap the deadline behind
+    // the current ledger, which would close the challenge window immediately.
+    // A deadline pinned at u32::MAX means the window runs to the end of the
+    // ledger range: vetoes stay possible until the ledger sequence reaches the
+    // ceiling, i.e. the proposal can always be stopped.
+    let deadline = env
+        .ledger()
+        .sequence()
+        .saturating_add(OPTIMISTIC_CHALLENGE_WINDOW);
     let proposal = OptimisticProposal {
         proposer: proposer.clone(),
         target: target.clone(),
@@ -378,7 +386,10 @@ mod tests {
     /// 2.67) needs weight 3, i.e. m3 plus one other member. m3 alone (2) or
     /// m1 + m2 (2) fall short.
     fn setup() -> Harness {
-        let env = Env::default();
+        setup_with_env(Env::default())
+    }
+
+    fn setup_with_env(env: Env) -> Harness {
         env.mock_all_auths();
 
         let m1 = Address::generate(&env);
@@ -563,6 +574,30 @@ mod tests {
             h.gov
                 .try_optimistic_submit(&outsider, &target, &function, &args),
             Err(Ok(Error::NotAMember))
+        );
+    }
+
+    #[test]
+    fn optimistic_deadline_at_high_sequence() {
+        // Submit near the ceiling of the ledger sequence range. The deadline
+        // saturates at u32::MAX instead of wrapping behind the current ledger.
+        let high = u32::MAX - OPTIMISTIC_CHALLENGE_WINDOW + 1;
+        let env = Env::default();
+        env.ledger().with_mut(|l| {
+            l.sequence_number = high;
+            // Keep the host's max-live-until arithmetic within u32 range at
+            // this sequence while still covering the challenge window.
+            l.max_entry_ttl = OPTIMISTIC_CHALLENGE_WINDOW;
+        });
+        let h = setup_with_env(env);
+        let (target, function, args) = set_value_call(&h.env, &h.target, 7);
+        let id = h.gov.optimistic_submit(&h.m1, &target, &function, &args);
+
+        // The deadline saturates at u32::MAX when the ledger is near the max,
+        // keeping the challenge window open (no wrap-around).
+        assert_eq!(
+            h.gov.get_optimistic_proposal(&id).challenge_deadline_ledger,
+            u32::MAX
         );
     }
 

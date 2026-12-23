@@ -14,11 +14,11 @@
 //!
 //! # Windows
 //!
-//! Spending is tracked per `(signer, token)` in instance storage as a
-//! [`SpendingLimit`] whose `window_start` is the ledger timestamp rounded down
-//! to a multiple of [`WINDOW_SECONDS`]. The first spend in a later window
-//! starts a fresh quota, so the allowance resets when the ledger timestamp
-//! advances into the next 24-hour window.
+//! Spending is tracked per signer in instance storage as a [`SpendingLimit`]
+//! containing that signer's token totals for the current window. Its
+//! `window_start` is the ledger timestamp rounded down to a multiple of
+//! [`WINDOW_SECONDS`]. The first spend in a later window replaces the record,
+//! so prior-window token entries do not accumulate.
 //!
 //! When several sub-threshold signers attach to one call, the amount is
 //! charged to *each* of them, so no signer can exceed its own quota by
@@ -27,7 +27,7 @@
 use accensa_common::storage::extend_instance_ttl_default;
 use soroban_sdk::{
     auth::{Context, ContractContext},
-    contractevent, contracttype, symbol_short, Address, Env, TryFromVal, Vec,
+    contractevent, contracttype, symbol_short, Address, Env, Map, TryFromVal, Vec,
 };
 
 use crate::{DataKey, Error};
@@ -35,7 +35,7 @@ use crate::{DataKey, Error};
 /// Length of one spending window: 24 hours of ledger time.
 pub const WINDOW_SECONDS: u64 = 86_400;
 
-/// A signer's spending in one token for the current window.
+/// A legacy signer's spending in one token for a window.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SpendingLimit {
@@ -43,6 +43,16 @@ pub struct SpendingLimit {
     pub window_start: u64,
     /// Amount already spent in that window.
     pub spent: i128,
+}
+
+/// A signer's spending by token for the current window.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SignerSpending {
+    /// Start timestamp of the window this record belongs to.
+    pub window_start: u64,
+    /// Amount already spent per token in that window.
+    pub spent: Map<Address, i128>,
 }
 
 /// Emitted when governance sets or clears a token's daily limit.
@@ -88,6 +98,20 @@ pub fn daily_limit(env: &Env, token: &Address) -> i128 {
 
 /// What `signer` has spent of `token` in the current window.
 pub fn spent_today(env: &Env, signer: &Address, token: &Address) -> i128 {
+    let record: Option<SignerSpending> = env
+        .storage()
+        .instance()
+        .get(&DataKey::SpendingBySigner(signer.clone()));
+    match record {
+        Some(r) if r.window_start == window_start(env) => r
+            .spent
+            .get(token.clone())
+            .unwrap_or_else(|| legacy_spent_today(env, signer, token)),
+        _ => legacy_spent_today(env, signer, token),
+    }
+}
+
+fn legacy_spent_today(env: &Env, signer: &Address, token: &Address) -> i128 {
     let record: Option<SpendingLimit> = env
         .storage()
         .instance()
@@ -152,18 +176,27 @@ pub(crate) fn authorize_within_limits(
             return Err(Error::InsufficientSignatures);
         }
         for signer in delegates.iter() {
-            let spent = spent_today(env, &signer, &token);
+            let key = DataKey::SpendingBySigner(signer.clone());
+            let mut record = match env.storage().instance().get::<_, SignerSpending>(&key) {
+                Some(record) if record.window_start == window => record,
+                _ => SignerSpending {
+                    window_start: window,
+                    spent: Map::new(env),
+                },
+            };
+            let spent = record
+                .spent
+                .get(token.clone())
+                .unwrap_or_else(|| legacy_spent_today(env, &signer, &token));
             let next = spent.checked_add(amount).ok_or(Error::DailyLimitExceeded)?;
             if next > limit {
                 return Err(Error::DailyLimitExceeded);
             }
-            env.storage().instance().set(
-                &DataKey::Spending(signer, token.clone()),
-                &SpendingLimit {
-                    window_start: window,
-                    spent: next,
-                },
-            );
+            record.spent.set(token.clone(), next);
+            env.storage().instance().set(&key, &record);
+            env.storage()
+                .instance()
+                .remove(&DataKey::Spending(signer, token.clone()));
         }
     }
     extend_instance_ttl_default(env);
@@ -237,6 +270,10 @@ mod tests {
 
         /// Transfer `amount` from the account, authorized by `signers`.
         fn transfer(&self, signers: &[Address], amount: i128) -> bool {
+            self.transfer_token(&self.token, signers, amount)
+        }
+
+        fn transfer_token(&self, token: &Address, signers: &[Address], amount: i128) -> bool {
             let args: [Val; 3] = [
                 self.account.clone().into_val(&self.env),
                 self.to.clone().into_val(&self.env),
@@ -247,14 +284,14 @@ mod tests {
             let entry = make_auth_entry_with_nonce(
                 &self.env,
                 &self.account,
-                &self.token,
+                token,
                 "transfer",
                 &args,
                 signers,
                 nonce,
             );
             self.env.set_auths(&[entry]);
-            TokenClient::new(&self.env, &self.token)
+            TokenClient::new(&self.env, token)
                 .try_transfer(&self.account, &self.to, &amount)
                 .is_ok()
         }
@@ -319,6 +356,46 @@ mod tests {
         assert_eq!(fx.client().get_spent_today(&fx.s1, &fx.token), 0);
         assert!(fx.transfer(core::slice::from_ref(&fx.s1), LIMIT));
         assert_eq!(fx.received(), 2 * LIMIT);
+    }
+
+    #[test]
+    fn spending_storage_keeps_only_the_current_window_across_tokens() {
+        let fx = setup();
+        let token2 = fx
+            .env
+            .register_stellar_asset_contract_v2(Address::generate(&fx.env))
+            .address();
+        fx.env.mock_all_auths();
+        StellarAssetClient::new(&fx.env, &token2).mint(&fx.account, &10_000);
+        fx.client().set_daily_limit(&token2, &LIMIT);
+        fx.env.set_auths(&[]);
+
+        let entries_before = fx
+            .env
+            .as_contract(&fx.account, || fx.env.storage().instance().all().len());
+        assert!(fx.transfer(core::slice::from_ref(&fx.s1), 400));
+        assert!(fx.transfer_token(&token2, core::slice::from_ref(&fx.s1), 100));
+        let entries_after_first_window = fx
+            .env
+            .as_contract(&fx.account, || fx.env.storage().instance().all().len());
+        assert_eq!(entries_after_first_window, entries_before + 1);
+        assert_eq!(fx.client().get_spent_today(&fx.s1, &fx.token), 400);
+        assert_eq!(fx.client().get_spent_today(&fx.s1, &token2), 100);
+
+        // A new window replaces the record: both tokens reset to zero, then
+        // accumulate independently in the one current-window entry.
+        fx.env.ledger().with_mut(|l| l.timestamp += WINDOW_SECONDS);
+        assert_eq!(fx.client().get_spent_today(&fx.s1, &fx.token), 0);
+        assert_eq!(fx.client().get_spent_today(&fx.s1, &token2), 0);
+        assert!(fx.transfer(core::slice::from_ref(&fx.s1), 200));
+        assert!(fx.transfer_token(&token2, core::slice::from_ref(&fx.s1), 600));
+
+        let entries_after_second_window = fx
+            .env
+            .as_contract(&fx.account, || fx.env.storage().instance().all().len());
+        assert_eq!(entries_after_second_window, entries_after_first_window);
+        assert_eq!(fx.client().get_spent_today(&fx.s1, &fx.token), 200);
+        assert_eq!(fx.client().get_spent_today(&fx.s1, &token2), 600);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to `ReceiptAnchor` and `RefundVault` are recorded here.
+All notable changes to every contract in this workspace, across all released and unreleased versions, are recorded here.
 
 The two contracts are versioned together and share a tag. Versioning follows the
 policy in [`docs/RELEASING.md`](docs/RELEASING.md), including its pre-1.0
@@ -16,6 +16,8 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 - **CI (issue #1046):** add `scripts/check_budget_manifest.py` and run it in CI to fail when a `budget.toml` function ceiling has no measurement test or a new measurement test lacks a ceiling entry.
 
 - **Deployments (issue #1044):** document the authoritative environment record schema in `deployments/README.md` and align `deployments/testnet.env` with the canonical key set (including contract versions and WASM hashes).
+
+- **`multisig-account` (issue #1171):** Store sub-threshold spending per signer in a single current-window record, replacing the token map at window reset instead of retaining one instance-storage entry per signer/token.
 
 - **`governance` (issue #1166):** `enable_timelock` now returns `Error::AlreadyExecuted` when the timelock is already on, without writing state or publishing a second `TimelockEnabled` event. The first call still publishes the event once.
 

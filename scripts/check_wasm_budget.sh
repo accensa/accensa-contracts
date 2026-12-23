@@ -163,7 +163,10 @@ if command -v soroban &>/dev/null; then
     fi
 
     echo "--- $CONTRACT ---"
-    soroban contract inspect --wasm "$WASM_FILE" 2>&1 || true
+    if ! soroban contract inspect --wasm "$WASM_FILE" 2>&1; then
+      echo "⚠ Warning: soroban contract inspect failed for $CONTRACT." >&2
+      FAILED=1
+    fi
     echo ""
   done
 else

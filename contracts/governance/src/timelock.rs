@@ -31,9 +31,6 @@
 //! their own vote, so this module reuses the "hash plus unlock ledger" shape,
 //! not the code, and adds no dependency on another contract crate.
 //!
-//! The delay is **not** copied from there: that crate's
-//! `DEFAULT_TIMELOCK_DELAY` of `345_600` is documented as 48 hours, but at
-//! about five seconds per ledger it is 20 days. 48 hours is `34_560` ledgers.
 
 use soroban_sdk::{contractevent, contractimpl, contracttype, xdr::ToXdr, BytesN, Env};
 
