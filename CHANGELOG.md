@@ -9,7 +9,7 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
-- **`oracle` & `deploy.sh` (issues #1124, #1125, #1126, #1127):** `deploy.sh` now accepts only `testnet`, `futurenet` and `pubnet`, and the pubnet gate also refuses untracked files. `set_round_data` and `validate_round` now reject a round whose `started_at` is after `updated_at` as `IncompleteRound`. The shared error enum declarations are in ascending numeric order; no variant or discriminant changed.
+- **`governance` (issue #1194):** `optimistic_submit` now rejects a `target` that is the governance contract itself with the new `Error::InvalidTarget` (code 37), checked before any proposal is stored. This stops one member from queueing a self-gated admin call (such as `set_treasury_token` or `timelock::enable_timelock`) and running it at once through `execute_optimistic`, because `invoke_contract` would make the governance contract the caller and pass `current_contract_address().require_auth()`.
 
 - **`state-channel` (issue #1189):** `mutual_close` is refused with `Error::InsufficientChannelBalance` while an HTLC hop or hashlock payment is pending, so reserved escrow cannot be split before it is resolved.
 
@@ -1969,6 +1969,8 @@ proof)` for randomness-verification flows, and its cost is pinned by a
   pure-Wasm sha2 rewrite; `refund` CPU 397,721 → 477,714; `refund_vault.wasm`
   37,376 → 56,320 bytes; `receipt_anchor.wasm` 24,576 → 33,792 bytes on the
   current toolchain).
+
+- **`oracle` & `deploy.sh` (issues #1124, #1125, #1126, #1127):** `deploy.sh` now accepts only `testnet`, `futurenet` and `pubnet`, and the pubnet gate also refuses untracked files. `set_round_data` and `validate_round` now reject a round whose `started_at` is after `updated_at` as `IncompleteRound`. The shared error enum declarations are in ascending numeric order; no variant or discriminant changed.
 
 ## [0.3.0] — 2026-08-26
 
