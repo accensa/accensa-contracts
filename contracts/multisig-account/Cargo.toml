@@ -9,6 +9,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 soroban-sdk = { workspace = true }
+accensa-common = { workspace = true }
 # Tollcraft/soroban-budget-assert — Tier A local assertion macros, used only
 # by the `#[cfg(test)]`-gated `budget_test` module. Cargo does not allow
 # optional *dev*-dependencies, so this lives here, optional, gated by the

@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to `ReceiptAnchor` and `RefundVault` are recorded here.
+All notable changes to every contract in this workspace, across all released and unreleased versions, are recorded here.
 
 The two contracts are versioned together and share a tag. Versioning follows the
 policy in [`docs/RELEASING.md`](docs/RELEASING.md), including its pre-1.0
@@ -10,6 +10,12 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 ## [Unreleased]
 
 - **Dependency cleanup:** removed the unused `soroban-env-host` dev-dependency from `receipt-anchor`, which pulled a second SDK generation into the lockfile, and the `deny.toml` waivers that existed only for it. No contract code changes.
+
+- **`governance` (issue #1166):** `enable_timelock` now returns `Error::AlreadyExecuted` when the timelock is already on, without writing state or publishing a second `TimelockEnabled` event. The first call still publishes the event once.
+
+- **`cross-chain` (issue #1165):** `get_next_sequence` now returns `Error::NotInitialized` on an uninitialized bridge instead of reporting `1`, matching `get_token` and `get_admin`. `withdraw_to_evm` also fails with `Error::NotInitialized` before burning tokens when the sequence is unset; a live bridge keeps issuing the same sequence values.
+
+- **`multisig-account` (issue #1164):** `set_daily_limit` and `authorize_within_limits` now extend the instance TTL with `accensa_common::storage::extend_instance_ttl_default` after writing daily-limit and spending records, so an account used only for sub-threshold spends no longer archives its instance while in use. Failed paths do not extend.
 
 - **`governance` (issue #1194):** `optimistic_submit` now rejects a `target` that is the governance contract itself with the new `Error::InvalidTarget` (code 37), checked before any proposal is stored. This stops one member from queueing a self-gated admin call (such as `set_treasury_token` or `timelock::enable_timelock`) and running it at once through `execute_optimistic`, because `invoke_contract` would make the governance contract the caller and pass `current_contract_address().require_auth()`.
 

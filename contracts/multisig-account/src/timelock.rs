@@ -47,6 +47,10 @@ pub struct QueuedTransaction {
 }
 
 /// Default timelock delay in ledger sequences (172_800s / 5s = 34_560 ledgers, i.e. 48 hours).
+///
+/// A queued entry already in flight when this constant changes keeps its
+/// originally computed `execution_ledger`; only newly queued entries use the
+/// new delay.
 pub const DEFAULT_TIMELOCK_DELAY: u32 = 34_560;
 
 /// Queue a high-risk transaction for delayed execution.

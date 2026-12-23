@@ -31,9 +31,6 @@
 //! their own vote, so this module reuses the "hash plus unlock ledger" shape,
 //! not the code, and adds no dependency on another contract crate.
 //!
-//! The delay is **not** copied from there: that crate's
-//! `DEFAULT_TIMELOCK_DELAY` of `345_600` is documented as 48 hours, but at
-//! about five seconds per ledger it is 20 days. 48 hours is `34_560` ledgers.
 
 use soroban_sdk::{contractevent, contractimpl, contracttype, xdr::ToXdr, BytesN, Env};
 
@@ -176,8 +173,15 @@ impl Governance {
     /// `set_treasury_token`: the host satisfies it only when this contract is
     /// the direct caller, so the timelock is meant to be enabled by an
     /// approved proposal and not by an outside account.
+    ///
+    /// # Errors
+    /// - [`Error::AlreadyExecuted`] if the timelock is already on. The state
+    ///   stays enabled and no second [`TimelockEnabled`] event is published.
     pub fn enable_timelock(env: Env) -> Result<(), Error> {
         env.current_contract_address().require_auth();
+        if is_enabled(&env) {
+            return Err(Error::AlreadyExecuted);
+        }
         env.storage().instance().set(&TimelockKey::Enabled, &true);
         TimelockEnabled {}.publish(&env);
         Ok(())
@@ -586,6 +590,27 @@ mod tests {
         h.gov.queue_transaction(&h.m1, &id);
         let events = h.env.events().all().filter_by_contract(&h.gov.address);
         assert_eq!(events.events().len(), 1);
+    }
+
+    #[test]
+    fn enabling_the_timelock_a_second_time_returns_error_and_publishes_no_second_event() {
+        use soroban_sdk::testutils::Events as _;
+        let h = setup();
+
+        // First enable publishes exactly one TimelockEnabled event.
+        h.gov.enable_timelock();
+        let first = h.env.events().all().filter_by_contract(&h.gov.address);
+        assert_eq!(first.events().len(), 1, "first enable publishes one event");
+        assert!(h.gov.is_timelock_enabled());
+
+        // A second enable fails and leaves the event log unchanged.
+        assert_eq!(h.gov.try_enable_timelock(), Err(Ok(Error::AlreadyExecuted)));
+        let after = h.env.events().all().filter_by_contract(&h.gov.address);
+        assert!(
+            after.events().is_empty(),
+            "second enable must not publish another event"
+        );
+        assert!(h.gov.is_timelock_enabled());
     }
 
     #[test]
