@@ -32,12 +32,17 @@ jobs:
       # Pinned tool versions (Tollcraft). Bump these deliberately when the
       # upstream tools release and you have re-measured the baselines.
       SOROBAN_COST_LINTER_TAG: v0.1.1
+      # The commit v0.1.1 points to. Installing by commit means a moved tag
+      # cannot change what runs here.
+      SOROBAN_COST_LINTER_REV: c1c239cdcf5e7bd88378d0e32f2781bfa4d05da4
       SOROBAN_COST_LINTER_NIGHTLY: nightly-2026-04-16
       DYLINT_VERSION: 6.0.1
       # soroban-budget-assert is distributed from git (not crates.io). Pin to
       # the released tag: upstream `main` is not guaranteed to compile (it can
       # carry in-progress work, e.g. #592 broke cargo-budget-report's main.rs).
       SOROBAN_BUDGET_ASSERT_REF: v0.1.0
+      # The commit v0.1.0 points to, for the same reason.
+      SOROBAN_BUDGET_ASSERT_REV: 9daf663fa20938859025a3721ed272dccec81778
       # Funded testnet identity for the Tier B network-simulated report. Both
       # Tier B steps are merge-only, so no PR run needs this. Fork PRs never
       # receive secrets anyway; the explicit scoping is for PRs opened from a
@@ -47,8 +52,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           components: rustfmt, clippy
           targets: wasm32v1-none
 
@@ -212,7 +218,7 @@ jobs:
           cargo install cargo-dylint dylint-link --version "$DYLINT_VERSION" --locked
           cargo +"$SOROBAN_COST_LINTER_NIGHTLY" install \
             --git https://github.com/Tollcraft/soroban-cost-linter.git \
-            --tag "$SOROBAN_COST_LINTER_TAG" --locked cargo-cost-lint
+            --rev "$SOROBAN_COST_LINTER_REV" --locked cargo-cost-lint
       - name: Run soroban-cost-linter
         # Surfaces every finding in the job log. The step fails only on
         # deny-level (error) findings; warn-level findings are reported so the
@@ -230,7 +236,7 @@ jobs:
         if: github.event_name != 'pull_request'
         run: |
           cargo install --git https://github.com/Tollcraft/soroban-budget-assert.git \
-            --tag "$SOROBAN_BUDGET_ASSERT_REF" --locked cargo-budget-report
+            --rev "$SOROBAN_BUDGET_ASSERT_REV" --locked cargo-budget-report
       - name: Run cargo budget-report (Tier B)
         # Requires a funded testnet identity; only runs in post-merge runs
         # where STELLAR_TESTNET_SECRET is set. Enabled in PR #244, this step runs
@@ -256,7 +262,7 @@ jobs:
         if: ${{ always() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.vector-parity-local.outcome == 'success' && steps.vector-parity-hash.outcome == 'success' }}
         # When this repo's vectors change, tell accensa-app's parity job to run
         # so a stale SDK copy is caught promptly rather than only on its schedule.
-        uses: peter-evans/repository-dispatch@v4
+        uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4
         continue-on-error: true
         with:
           token: ${{ secrets.ACCENSA_APP_PAT }}

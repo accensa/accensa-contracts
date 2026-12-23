@@ -49,21 +49,87 @@ pub fn utilization_ratio(borrowed: i128, supplied: i128) -> i128 {
 
 /// Algorithmic borrow rate: `base + slope * utilization`, returned as a
 /// per-second rate in [`PRECISION`] scale.
-pub fn borrow_rate(utilization_bps: i128) -> i128 {
+///
+/// Overflow is reported as [`Error::ArithmeticOverflow`] rather than folded
+/// into a rate of `0`: a silent zero would stop interest accruing for every
+/// borrower while the pool kept running.
+pub fn borrow_rate(utilization_bps: i128) -> Result<i128, Error> {
+    rate_from_curve(
+        utilization_bps,
+        BASE_RATE_BPS,
+        SLOPE_BPS,
+        SECONDS_PER_YEAR,
+        PRECISION,
+    )
+}
+
+/// The rate curve with its parameters passed in, so the overflow paths can be
+/// exercised with values the fixed constants never reach.
+fn rate_from_curve(
+    utilization_bps: i128,
+    base_rate_bps: i128,
+    slope_bps: i128,
+    seconds_per_year: i128,
+    precision: i128,
+) -> Result<i128, Error> {
     let util = utilization_bps.clamp(0, MAX_UTILIZATION_BPS);
-    let annual_bps = match SLOPE_BPS
+    let annual_bps = slope_bps
         .checked_mul(util)
         .map(|v| v / MAX_UTILIZATION_BPS)
-        .and_then(|slope| BASE_RATE_BPS.checked_add(slope))
-    {
-        Some(v) => v,
-        None => return 0,
-    };
-    let denom = 10_000i128.checked_mul(SECONDS_PER_YEAR).unwrap_or(1);
+        .and_then(|slope| base_rate_bps.checked_add(slope))
+        .ok_or(Error::ArithmeticOverflow)?;
+    let denom = 10_000i128
+        .checked_mul(seconds_per_year)
+        .ok_or(Error::ArithmeticOverflow)?;
     annual_bps
-        .checked_mul(PRECISION)
+        .checked_mul(precision)
         .map(|v| v / denom)
-        .unwrap_or(0)
+        .ok_or(Error::ArithmeticOverflow)
+}
+
+#[cfg(test)]
+mod rate_overflow_tests {
+    use super::*;
+
+    #[test]
+    fn matches_public_rate_for_real_constants() {
+        for u in [0, 1, 5_000, 10_000] {
+            assert_eq!(
+                rate_from_curve(u, BASE_RATE_BPS, SLOPE_BPS, SECONDS_PER_YEAR, PRECISION),
+                borrow_rate(u)
+            );
+        }
+    }
+
+    #[test]
+    fn slope_overflow_is_an_error_not_zero() {
+        let r = rate_from_curve(
+            10_000,
+            BASE_RATE_BPS,
+            i128::MAX,
+            SECONDS_PER_YEAR,
+            PRECISION,
+        );
+        assert_eq!(r, Err(Error::ArithmeticOverflow));
+    }
+
+    #[test]
+    fn base_plus_slope_overflow_is_an_error_not_zero() {
+        let r = rate_from_curve(10_000, i128::MAX, SLOPE_BPS, SECONDS_PER_YEAR, PRECISION);
+        assert_eq!(r, Err(Error::ArithmeticOverflow));
+    }
+
+    #[test]
+    fn denominator_overflow_is_an_error_not_one() {
+        let r = rate_from_curve(0, BASE_RATE_BPS, SLOPE_BPS, i128::MAX, PRECISION);
+        assert_eq!(r, Err(Error::ArithmeticOverflow));
+    }
+
+    #[test]
+    fn precision_overflow_is_an_error_not_zero() {
+        let r = rate_from_curve(0, BASE_RATE_BPS, SLOPE_BPS, SECONDS_PER_YEAR, i128::MAX);
+        assert_eq!(r, Err(Error::ArithmeticOverflow));
+    }
 }
 
 /// Supply rate: `borrow_rate * utilization * (1 - reserve_factor)`, in

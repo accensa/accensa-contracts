@@ -370,22 +370,27 @@ mod tests {
             .env
             .as_contract(&fx.account, || fx.env.storage().instance().all().len());
         assert!(fx.transfer(core::slice::from_ref(&fx.s1), 400));
+        assert!(fx.transfer_token(&token2, core::slice::from_ref(&fx.s1), 100));
         let entries_after_first_window = fx
             .env
             .as_contract(&fx.account, || fx.env.storage().instance().all().len());
         assert_eq!(entries_after_first_window, entries_before + 1);
         assert_eq!(fx.client().get_spent_today(&fx.s1, &fx.token), 400);
+        assert_eq!(fx.client().get_spent_today(&fx.s1, &token2), 100);
 
-        fx.env
-            .ledger()
-            .with_mut(|l| l.timestamp += WINDOW_SECONDS);
+        // A new window replaces the record: both tokens reset to zero, then
+        // accumulate independently in the one current-window entry.
+        fx.env.ledger().with_mut(|l| l.timestamp += WINDOW_SECONDS);
+        assert_eq!(fx.client().get_spent_today(&fx.s1, &fx.token), 0);
+        assert_eq!(fx.client().get_spent_today(&fx.s1, &token2), 0);
+        assert!(fx.transfer(core::slice::from_ref(&fx.s1), 200));
         assert!(fx.transfer_token(&token2, core::slice::from_ref(&fx.s1), 600));
 
         let entries_after_second_window = fx
             .env
             .as_contract(&fx.account, || fx.env.storage().instance().all().len());
         assert_eq!(entries_after_second_window, entries_after_first_window);
-        assert_eq!(fx.client().get_spent_today(&fx.s1, &fx.token), 0);
+        assert_eq!(fx.client().get_spent_today(&fx.s1, &fx.token), 200);
         assert_eq!(fx.client().get_spent_today(&fx.s1, &token2), 600);
     }
 
