@@ -96,7 +96,7 @@ sequenceDiagram
 
     Note over Indexer: Reads SAC transfer events
     Indexer->>Indexer: Hash receipt → leaf<br/>Build Merkle tree
-    Indexer->>RA: anchor_batch(root, count, period_start, period_end)
+    Indexer->>RA: anchor_batch(shard_id, root, count, period_start, period_end)
     RA-->>Indexer: batch_id
 
     Note over RA: Emits AnchorEvent<br/>(batch_id, root, count, …)
@@ -120,7 +120,7 @@ sequenceDiagram
 
     Note over RV: Merchant pre-funded:<br/>deposit(from, amount)
 
-    Agent->>RV: refund(payment_ref, recipient, amount, paid_at_ledger, payment_amount, nonce)
+    Agent->>RV: refund(payment_ref, recipient, amount, paid_at_ledger, payment_amount, vdf_proof, nonce)
 
     alt Valid refund
         RV->>RV: Check cumulative + amount ≤ payment ceiling

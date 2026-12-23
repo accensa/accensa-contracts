@@ -13,6 +13,20 @@
 //! values, while the `ReceiptAnchor`-only codes (`BatchNotFound`,
 //! `BatchTooLarge`) are pushed to a dedicated block so no two variants overlap.
 //!
+//! # Numeric blocks and unused values
+//!
+//! Variants are declared in ascending numeric order. Free values per block, as
+//! of this writing (a retired value is never reused):
+//!
+//! - `1..=99` (Vault and lifecycle): 10..=11, 24..=99
+//! - `100..=199` (Receipt anchor: batches and shards): 106..=199
+//! - `200..=299` (Receipt anchor: roots, proofs and rate limits): 205..=299
+//! - `300..=399` (Policy, oracle, commit-reveal, coupon, NFT and dispute features): 319, 334..=399
+//! - `400..=499` (State channels (issue #134)): 418..=499
+//! - `500` upwards (Host errors): everything above the last variant
+//!
+//! `10` and `11` were retired and stay unused.
+//!
 //! # Stability
 //!
 //! Error codes are part of the contract's public interface and must not be
@@ -25,6 +39,7 @@ use soroban_sdk::{contractclient, contracterror, contracttype, Address, Bytes, B
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum Error {
+    // ── Vault and lifecycle ─────────────────────────────────────────
     /// `initialize` was called after the contract was already initialized.
     AlreadyInitialized = 1,
     /// A state-changing call was made before `initialize`.
@@ -68,6 +83,8 @@ pub enum Error {
     FloatNotEmpty = 22,
     /// A refund claim was submitted after the policy deadline timestamp passed.
     RefundExpired = 23,
+
+    // ── Receipt anchor: batches and shards ──────────────────────────
     /// The requested batch does not exist (or was pruned).
     BatchNotFound = 100,
     /// A batch larger than `MAX_BATCH_SIZE` was submitted.
@@ -83,6 +100,8 @@ pub enum Error {
     DestinationMismatch = 104,
     /// The batch record returned by the destination shard did not match the migrated record (issue #551).
     RoundTripMismatch = 105,
+
+    // ── Receipt anchor: roots, proofs and rate limits ───────────────
     /// The supplied Merkle root is not in the historical ring buffer.
     RootNotFound = 200,
     /// The Merkle proof exceeds the maximum valid length (`MAX_PROOF_LEN`).
@@ -94,6 +113,8 @@ pub enum Error {
     /// Rejected rate-limit config: one of the pair is zero, or a value exceeds
     /// its cap (`{0, 0}` disables limiting).
     InvalidRateLimitConfig = 204,
+
+    // ── Policy, oracle, commit-reveal, coupon, NFT and dispute features ───
     /// No pending policy change exists to execute.
     NoPendingPolicy = 300,
     /// The timelock period has not yet elapsed.
@@ -129,45 +150,6 @@ pub enum Error {
     OraclePolicyDenied = 315,
     /// The requested layout version is not a valid `migrate_state` target.
     InvalidMigrationVersion = 316,
-
-    // ── State channel errors (issue #134) ─────────────────────────────
-    /// The channel does not exist.
-    ChannelNotFound = 400,
-    /// The channel is not in the expected state for this operation.
-    ChannelNotOpen = 401,
-    /// The channel is already open or has already been finalized.
-    ChannelAlreadyClosed = 402,
-    /// The submitted state has a nonce less than or equal to the current one.
-    StaleState = 403,
-    /// The signature does not match the sender's public key.
-    InvalidSignature = 404,
-    /// The dispute challenge period has not yet expired.
-    ChallengeActive = 405,
-    /// The challenge period expired, so the dispute path is closed.
-    ChallengeExpired = 406,
-    /// The channel's escrowed balance is insufficient.
-    InsufficientChannelBalance = 407,
-    /// The timeout has already passed; the channel is expired.
-    ChannelExpired = 408,
-    /// A multi-asset state names a token the channel does not escrow, or omits
-    /// one it does (issue #423).
-    UnsupportedAsset = 409,
-    /// The referenced HTLC does not exist on the channel (issue #458).
-    HtlcNotFound = 410,
-    /// The HTLC is no longer pending (already resolved or refunded).
-    HtlcNotPending = 411,
-    /// The HTLC's timeout ledger has not yet passed, so it cannot be refunded.
-    HtlcNotExpired = 412,
-    /// The supplied preimage does not hash to the HTLC's hash lock.
-    InvalidPreimage = 413,
-    /// A downstream HTLC's timeout must be strictly smaller than its
-    /// upstream parent's (issue #458).
-    HtlcTimeoutOutOfOrder = 414,
-    /// The HTLC would reserve more than the channel's uncommitted escrow.
-    HtlcInsufficientEscrow = 415,
-    /// The HTLC's timeout ledger is already in the past, so it could never be
-    /// resolved before a refund (issue #458).
-    HtlcTimeoutElapsed = 416,
     /// A time/VDF policy gate is active but its policy contract was never
     /// wired (issue #129).
     PolicyContractsNotConfigured = 317,
@@ -209,10 +191,51 @@ pub enum Error {
     /// The candidate yield strategy contract does not expose the required
     /// [`YieldStrategy`](https://github.com/accensa/accensa-contracts) interface.
     InvalidStrategyInterface = 333,
+
+    // ── State channels (issue #134) ─────────────────────────────────
+    /// The channel does not exist.
+    ChannelNotFound = 400,
+    /// The channel is not in the expected state for this operation.
+    ChannelNotOpen = 401,
+    /// The channel is already open or has already been finalized.
+    ChannelAlreadyClosed = 402,
+    /// The submitted state has a nonce less than or equal to the current one.
+    StaleState = 403,
+    /// The signature does not match the sender's public key.
+    InvalidSignature = 404,
+    /// The dispute challenge period has not yet expired.
+    ChallengeActive = 405,
+    /// The challenge period expired, so the dispute path is closed.
+    ChallengeExpired = 406,
+    /// The channel's escrowed balance is insufficient.
+    InsufficientChannelBalance = 407,
+    /// The timeout has already passed; the channel is expired.
+    ChannelExpired = 408,
+    /// A multi-asset state names a token the channel does not escrow, or omits
+    /// one it does (issue #423).
+    UnsupportedAsset = 409,
+    /// The referenced HTLC does not exist on the channel (issue #458).
+    HtlcNotFound = 410,
+    /// The HTLC is no longer pending (already resolved or refunded).
+    HtlcNotPending = 411,
+    /// The HTLC's timeout ledger has not yet passed, so it cannot be refunded.
+    HtlcNotExpired = 412,
+    /// The supplied preimage does not hash to the HTLC's hash lock.
+    InvalidPreimage = 413,
+    /// A downstream HTLC's timeout must be strictly smaller than its
+    /// upstream parent's (issue #458).
+    HtlcTimeoutOutOfOrder = 414,
+    /// The HTLC would reserve more than the channel's uncommitted escrow.
+    HtlcInsufficientEscrow = 415,
+    /// The HTLC's timeout ledger is already in the past, so it could never be
+    /// resolved before a refund (issue #458).
+    HtlcTimeoutElapsed = 416,
     /// A late counter-proof would extend the dispute window past the cap
     /// (issue #431). The window is bounded so a hostile party cannot stall
     /// settlement indefinitely by resubmitting newer states.
     DisputeExtensionLimitReached = 417,
+
+    // ── Host errors ─────────────────────────────────────────────────
     /// Explicit Soroban Host error mapping (issue #380).
     HostError = 500,
 }
