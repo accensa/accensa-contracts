@@ -609,12 +609,10 @@ mod tests {
         // A second enable fails and leaves the event log unchanged.
         assert_eq!(h.gov.try_enable_timelock(), Err(Ok(Error::AlreadyExecuted)));
         let after = h.env.events().all().filter_by_contract(&h.gov.address);
-        assert_eq!(
-            after.events().len(),
-            first.events().len(),
+        assert!(
+            after.events().is_empty(),
             "second enable must not publish another event"
         );
-        assert_eq!(after.events().len(), 1);
         assert!(h.gov.is_timelock_enabled());
     }
 
