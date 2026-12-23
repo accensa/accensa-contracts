@@ -78,12 +78,16 @@ pub enum DataKey {
     /// Instance: daily allowance for sub-threshold spends of a token (`i128`).
     DailyLimit(Address),
     /// Instance: a signer's spending of a token in the current window
-    /// ([`limits::SpendingLimit`]).
+    /// ([`limits::SpendingLimit`]). Retained for compatibility with existing
+    /// storage keys.
     Spending(Address, Address),
     /// Instance: `true` while the emergency pause is engaged.
     Paused,
     /// Instance: security guardian allowed to pause/unpause on its own.
     PauseGuardian,
+    /// Instance: one signer's spending by token for the current window
+    /// ([`limits::SignerSpending`]).
+    SpendingBySigner(Address),
 }
 
 /// A threshold account enforcing that `threshold` distinct registered signers
@@ -247,6 +251,18 @@ impl MultisigAccount {
     /// What `signer` has spent of `token` in the current 24-hour window.
     pub fn get_spent_today(env: Env, signer: Address, token: Address) -> i128 {
         limits::spent_today(&env, &signer, &token)
+    }
+
+    /// Read-only: remaining daily allowance for `signer` on `token`.
+    ///
+    /// Returns `limit - spent` (or the full limit if window has elapsed, and 0 if exhausted).
+    pub fn remaining_today(env: Env, signer: Address, token: Address) -> i128 {
+        let limit = limits::daily_limit(&env, &token);
+        if limit <= 0 {
+            return 0;
+        }
+        let spent = limits::spent_today(&env, &signer, &token);
+        limit.saturating_sub(spent).max(0)
     }
 
     /// Verify an Ed25519 `signature` by `public_key` over `message`,

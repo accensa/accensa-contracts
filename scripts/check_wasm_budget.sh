@@ -32,20 +32,62 @@ elif ! jq -e . "$BUDGET_FILE" >/dev/null 2>&1; then
   FAILED=1
 fi
 
-CONTRACTS=("receipt_anchor" "refund_vault" "refund_policy_time" "refund_policy_vdf" "refund_vault_factory" "governance" "multisig_account" "receipt_shard" "state_channel" "stream_vault" "upto_authorization")
+CONTRACTS=("receipt_anchor" "refund_vault" "refund_policy_time" "refund_policy_vdf" "refund_vault_factory" "governance" "multisig_account" "receipt_shard" "state_channel" "stream_vault" "upto_authorization" "treasury" "cross_chain")
 
-# The checked set is the union of the hardcoded contract list above and every
-# key present in .wasm-budget.json, so a budget entry with no hardcoded entry
-# is reported (and fails) instead of silently ignored. A rename or a new
-# contract can no longer remove itself from this gate.
-if [ "$JQ_OK" -eq 1 ]; then
-  CHECKED_CONTRACTS=()
-  while IFS= read -r contract; do
-    CHECKED_CONTRACTS+=("$contract")
-  done < <(printf '%s\n' "${CONTRACTS[@]}" "$(jq -r 'keys[]' "$BUDGET_FILE")" | sort -u)
-else
-  CHECKED_CONTRACTS=("${CONTRACTS[@]}")
+# Every deployable contract in the workspace: each `members` entry of the root
+# Cargo.toml whose manifest builds a `cdylib` (the same rule CI's wasm build
+# uses). The artifact is named after `[lib] name` when the manifest sets one,
+# otherwise after the package name with `-` turned into `_`, which is what
+# cargo writes to target/wasm32v1-none/release/. A new contract therefore
+# enters this gate the moment it joins the workspace, and fails it until it
+# has a budget entry.
+workspace_contracts() {
+  local member manifest lib_name
+  while IFS= read -r member; do
+    manifest="$member/Cargo.toml"
+    [ -f "$manifest" ] || continue
+    grep -q '"cdylib"' "$manifest" || continue
+    lib_name=$(awk '
+      /^\[/ { section = $0 }
+      section == "[lib]" && /^name[[:space:]]*=/ { gsub(/.*=[[:space:]]*"|".*/, ""); print; exit }
+    ' "$manifest")
+    if [ -z "$lib_name" ]; then
+      lib_name=$(awk '
+        /^\[/ { section = $0 }
+        section == "[package]" && /^name[[:space:]]*=/ { gsub(/.*=[[:space:]]*"|".*/, ""); print; exit }
+      ' "$manifest")
+    fi
+    [ -n "$lib_name" ] && printf '%s\n' "${lib_name//-/_}"
+  done < <(awk '
+    /^members[[:space:]]*=/ { inside = 1 }
+    inside { while (match($0, /"[^"]+"/)) { print substr($0, RSTART + 1, RLENGTH - 2); $0 = substr($0, RSTART + RLENGTH) } }
+    inside && /\]/ { exit }
+  ' Cargo.toml)
+}
+
+WORKSPACE_CONTRACTS=()
+while IFS= read -r contract; do
+  WORKSPACE_CONTRACTS+=("$contract")
+done < <(workspace_contracts)
+if [ "${#WORKSPACE_CONTRACTS[@]}" -eq 0 ]; then
+  echo "Error: found no cdylib contracts among the Cargo.toml workspace members." >&2
+  FAILED=1
 fi
+
+# The checked set is the union of the contracts discovered in the workspace,
+# the hardcoded list above (the fallback if discovery misses one), and every
+# key present in .wasm-budget.json, so a budget entry with no contract behind
+# it is reported (and fails) instead of silently ignored, and a contract with
+# no budget entry fails as "No valid budget". A rename or a new contract can
+# no longer remove itself from this gate.
+BUDGET_KEYS=""
+if [ "$JQ_OK" -eq 1 ]; then
+  BUDGET_KEYS=$(jq -r 'keys[]' "$BUDGET_FILE")
+fi
+CHECKED_CONTRACTS=()
+while IFS= read -r contract; do
+  [ -n "$contract" ] && CHECKED_CONTRACTS+=("$contract")
+done < <(printf '%s\n' ${WORKSPACE_CONTRACTS[@]+"${WORKSPACE_CONTRACTS[@]}"} "${CONTRACTS[@]}" "$BUDGET_KEYS" | sort -u)
 
 # soroban-env-host refuses to upload a contract whose code entry does not fit
 # one ledger entry: "contract code entry with key 'ContractCode(..)' size: N >
@@ -71,7 +113,22 @@ for CONTRACT in "${CHECKED_CONTRACTS[@]}"; do
     continue
   fi
 
-  SIZE=$(stat -c%s "$WASM_FILE" 2>/dev/null || stat -f%z "$WASM_FILE" 2>/dev/null || echo "0")
+  # A file the gate cannot measure fails it, exactly like a missing one: a
+  # size of 0 would compare as "Within Budget". `stat` reads metadata only, so
+  # readability is checked on its own; the artifact is what gets uploaded.
+  if [ ! -r "$WASM_FILE" ]; then
+    echo "| \`${CONTRACT}\` | N/A | - | ❌ Unreadable |" >&2
+    echo "Error: ${WASM_FILE} exists but cannot be read, so its size cannot be checked." >&2
+    FAILED=1
+    continue
+  fi
+  if ! SIZE=$(stat -c%s "$WASM_FILE" 2>/dev/null || stat -f%z "$WASM_FILE" 2>/dev/null) \
+    || ! [[ "$SIZE" =~ ^[0-9]+$ ]]; then
+    echo "| \`${CONTRACT}\` | N/A | - | ❌ Size unreadable |" >&2
+    echo "Error: could not read the size of ${WASM_FILE} with GNU or BSD stat." >&2
+    FAILED=1
+    continue
+  fi
   if [ "$JQ_OK" -eq 1 ]; then
     BUDGET=$(jq -r --arg key "$CONTRACT" '.[$key] // empty' "$BUDGET_FILE")
   else
@@ -106,7 +163,10 @@ if command -v soroban &>/dev/null; then
     fi
 
     echo "--- $CONTRACT ---"
-    soroban contract inspect --wasm "$WASM_FILE" 2>&1 || true
+    if ! soroban contract inspect --wasm "$WASM_FILE" 2>&1; then
+      echo "⚠ Warning: soroban contract inspect failed for $CONTRACT." >&2
+      FAILED=1
+    fi
     echo ""
   done
 else
@@ -115,7 +175,7 @@ else
 fi
 
 if [ "$FAILED" -ne 0 ]; then
-  echo "Error: WASM budget gate failed: one or more contracts are missing, unmapped, or exceeded their budget." >&2
+  echo "Error: WASM budget gate failed: one or more contracts are missing, unreadable, unmapped, or exceeded their budget." >&2
   exit 1
 fi
 

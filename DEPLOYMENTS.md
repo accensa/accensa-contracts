@@ -193,5 +193,15 @@ TOKEN=<usdc-sac-id> ./deploy.sh      # settle refunds in USDC instead of XLM
 NETWORK=pubnet TOKEN=<mainnet-usdc-sac-id> ./deploy.sh
 ```
 
-The script writes `deployments/<network>.env`.  Commit that file so the record
-stays reproducible.
+The script writes two files per network, both of which should be committed so
+the record stays reproducible:
+
+- **`deployments/<network>.env`** — the *current* pointer. Rewritten on every
+  deploy to hold only the live ids, under the `NEXT_PUBLIC_*` / `*_ADDRESS` /
+  `*_WASM_HASH` variable names the dashboard consumes. Read this to find what
+  is live now.
+- **`deployments/<network>.history.env`** — the *append-only* trail. Each
+  deploy appends one dated block (same variable names, preceded by a
+  `# Deployed <timestamp> (commit <sha>)` header). A redeploy never erases the
+  block before it, so this file is the full history of what was deployed to the
+  network and when. Append-only: edit it only to correct a demonstrable error.

@@ -105,12 +105,12 @@ pub(crate) fn process(env: &Env, voter: &Address, proposal_id: u64) -> Result<()
         return Err(Error::AlreadyRagequit);
     }
 
-    let deposit: u64 = env
+    let deposit: i128 = env
         .storage()
         .persistent()
         .get(&DataKey::MemberDeposit(voter.clone()))
         .ok_or(Error::NotAMember)?;
-    if deposit == 0 {
+    if deposit <= 0 {
         return Err(Error::NotAMember);
     }
 
@@ -121,11 +121,11 @@ pub(crate) fn process(env: &Env, voter: &Address, proposal_id: u64) -> Result<()
         .ok_or(Error::TreasuryNotConfigured)?;
     let balance = token::Client::new(env, &treasury).balance(&env.current_contract_address());
     let balance = u128::try_from(balance).map_err(|_| Error::MathOverflow)?;
-    let total_deposits: u64 = env
+    let total_deposits: i128 = env
         .storage()
         .instance()
         .get(&DataKey::TotalDeposits)
-        .unwrap_or(0);
+        .unwrap_or(0i128);
     // Normal operation always has `total_deposits >= deposit > 0`; the
     // fallback keeps the division defined even against a zeroed sum.
     let denominator = if total_deposits == 0 {
@@ -133,10 +133,15 @@ pub(crate) fn process(env: &Env, voter: &Address, proposal_id: u64) -> Result<()
     } else {
         total_deposits
     };
+    let deposit_u128 = u128::try_from(deposit).map_err(|_| Error::MathOverflow)?;
+    let denominator_u128 = u128::try_from(denominator).map_err(|_| Error::MathOverflow)?;
+    if denominator_u128 == 0 {
+        return Err(Error::MathOverflow);
+    }
     let payout = balance
-        .checked_mul(deposit as u128)
+        .checked_mul(deposit_u128)
         .ok_or(Error::MathOverflow)?
-        / denominator as u128;
+        / denominator_u128;
     let payout = i128::try_from(payout).map_err(|_| Error::MathOverflow)?;
 
     // Weight the member is giving up — read before the deposit is removed.
@@ -275,7 +280,7 @@ mod tests {
         let m3 = Address::generate(&env);
 
         let members = Vec::from_array(&env, [m1.clone(), m2.clone(), m3.clone()]);
-        let deposits = Vec::from_array(&env, [1u64, 1u64, 4u64]);
+        let deposits = Vec::from_array(&env, [1i128, 1i128, 4i128]);
         let gov_id = env.register(Governance, (members, deposits, 6000u32, 100u32));
         let gov = GovernanceClient::new(&env, &gov_id);
 
@@ -414,7 +419,7 @@ mod tests {
         let m2 = Address::generate(&env);
         let m3 = Address::generate(&env);
         let members = Vec::from_array(&env, [m1.clone(), m2.clone(), m3.clone()]);
-        let deposits = Vec::from_array(&env, [1u64, 1u64, 4u64]);
+        let deposits = Vec::from_array(&env, [1i128, 1i128, 4i128]);
         let gov_id = env.register(Governance, (members, deposits, 6000u32, 100u32));
         let gov = GovernanceClient::new(&env, &gov_id);
         let target_id = env.register(Target, ());
@@ -441,7 +446,7 @@ mod tests {
         env.mock_all_auths();
         let m1 = Address::generate(&env);
         let members = Vec::from_array(&env, [m1.clone()]);
-        let deposits = Vec::from_array(&env, [4u64]);
+        let deposits = Vec::from_array(&env, [4i128]);
         // 100% quorum, single member: propose + vote + execute.
         let gov_id = env.register(Governance, (members, deposits, 10_000u32, 100u32));
         let gov = GovernanceClient::new(&env, &gov_id);

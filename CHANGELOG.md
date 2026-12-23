@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to `ReceiptAnchor` and `RefundVault` are recorded here.
+All notable changes to every contract in this workspace, across all released and unreleased versions, are recorded here.
 
 The two contracts are versioned together and share a tag. Versioning follows the
 policy in [`docs/RELEASING.md`](docs/RELEASING.md), including its pre-1.0
@@ -9,6 +9,531 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
+- **Docs (issue #1047):** add `docs/UPTO_INACTIVITY.md` specifying the 518,400-ledger default inactivity window, the strict `current_ledger > created_ledger + timeout` cutoff, buyer authorization for cancellation, and merchant retry/settlement scheduling calculations; reference it from `inactivity.rs` doc comments. No behaviour change.
+
+- **CI (issue #1045):** pin every `actions/checkout` use to the same full commit SHA (`v7.0.1`) and document the action-pinning and supply-chain verification policy in `docs/CI_HARDENING.md`. `actions/cache` and `github/codeql-action/upload-sarif` uses are also pinned to commit SHAs.
+
+- **CI (issue #1046):** add `scripts/check_budget_manifest.py` and run it in CI to fail when a `budget.toml` function ceiling has no measurement test or a new measurement test lacks a ceiling entry.
+
+- **Deployments (issue #1044):** document the authoritative environment record schema in `deployments/README.md` and align `deployments/testnet.env` with the canonical key set (including contract versions and WASM hashes).
+
+- **Dependency cleanup:** removed the unused `soroban-env-host` dev-dependency from `receipt-anchor`, which pulled a second SDK generation into the lockfile, and the `deny.toml` waivers that existed only for it. No contract code changes.
+
+- **`multisig-account` (issue #1171):** Store sub-threshold spending per signer in a single current-window record, replacing the token map at window reset instead of retaining one instance-storage entry per signer/token.
+
+- **`governance` (issue #1166):** `enable_timelock` now returns `Error::AlreadyExecuted` when the timelock is already on, without writing state or publishing a second `TimelockEnabled` event. The first call still publishes the event once.
+
+- **`cross-chain` (issue #1165):** `get_next_sequence` now returns `Error::NotInitialized` on an uninitialized bridge instead of reporting `1`, matching `get_token` and `get_admin`. `withdraw_to_evm` also fails with `Error::NotInitialized` before burning tokens when the sequence is unset; a live bridge keeps issuing the same sequence values.
+
+- **`multisig-account` (issue #1164):** `set_daily_limit` and `authorize_within_limits` now extend the instance TTL with `accensa_common::storage::extend_instance_ttl_default` after writing daily-limit and spending records, so an account used only for sub-threshold spends no longer archives its instance while in use. Failed paths do not extend.
+
+- **`governance` (issue #1194):** `optimistic_submit` now rejects a `target` that is the governance contract itself with the new `Error::InvalidTarget` (code 37), checked before any proposal is stored. This stops one member from queueing a self-gated admin call (such as `set_treasury_token` or `timelock::enable_timelock`) and running it at once through `execute_optimistic`, because `invoke_contract` would make the governance contract the caller and pass `current_contract_address().require_auth()`.
+
+- **`state-channel` (issue #1189):** `mutual_close` is refused with `Error::InsufficientChannelBalance` while an HTLC hop or hashlock payment is pending, so reserved escrow cannot be split before it is resolved.
+
+- **`state-channel` (issue #1184):** `set_watchtower_bounty` now requires that a counter-proof can still be filed: a `Closed` or `Disputed` channel whose dispute window has passed returns `Error::ChallengeExpired`.
+
+- **WASM budget (issue #1185):** `refund_vault` budget lowered from 145,000 bytes, above the 130,971-byte deploy limit, to 100,000. CI measured the optimized wasm at 95,246 bytes on `main`.
+
+- **`upto-authorization` (issue #1183):** the `Error::NotInactive` documentation names `created_ledger + inactivity_timeout`, the rule `cancel_inactive_escrow` applies.
+
+- **`receipt-shard` (issue #1143):** `ShardDiagnostics::storage_entries` now counts the entries the shard pays rent for, one per live batch plus the contract instance entry. It previously repeated `live_batches`, so every reading is now one higher. The struct's shape is unchanged.
+
+- **`refund-vault-factory` (issue #1142):** Removed the unused `fee::extract_fee` helper (the vault computes fees in its own crate) and added boundary tests for `validate_fee_cap`.
+
+- **Docs (issues #1140, #1141):** The architecture diagrams show the current `anchor_batch` (with `shard_id`) and `refund` (with `vdf_proof`) arguments, and `budget.toml` states the same 41,943,040-byte memory limit as the benchmark page.
+
+- **`treasury` (issue #1148):** `sweep::calculate_excess` now subtracts the vesting liability (the unclaimed part of every schedule, including schedules that have not started) from the balance before applying the threshold, and `sweep_revenue` reverts with `InsufficientFloat` if the rebalance would leave less liquid than that liability.
+
+- **`privacy` (issue #1150):** New `rotate_stealth_keys` lets a registered owner replace their stealth key pair with their own auth; it emits `StealthKeysRotated` (old and new keys) and adds `StealthError::KeysNotRegistered`. Deposits made under the old keys stay claimable by the old secrets; initial registration remains one-shot.
+
+- **`refund-vault-factory` (issue #1149):** **Breaking for predicted addresses.** `participant_salt` now hashes a length-prefixed encoding (`u32_be(len) ‖ buyer_xdr ‖ u32_be(len) ‖ merchant_xdr`), so every `(buyer, merchant)` pair maps to a different salt and predicted vault address than before. Re-derive addresses before pre-funding. The counter-based salt path is unchanged.
+
+- **`refund-vault-factory` (issue #1151):** The Tier A budget gates in `budget_test.rs` now run (the factory is registered with its constructor arguments and the seed writes run in the factory's context) and carry measured ceilings (`ceil(measured * 1.15)`) instead of the 100M placeholder.
+
+- **`privacy` (issue #1144):** The module docs no longer claim Soroban has no curve ops as the reason the commitment is `sha256(value || blinding)`. Soroban exposes BN254 operations (`stealth` uses them); the hash stays because a Pedersen commitment needs a second generator with unknown discrete log and a real trusted-setup Groth16 circuit, neither of which exists yet. Docs only; no behaviour change.
+
+- **`reputation` (issue #1145):** **Breaking (error codes):** `CreditError::InvalidConfig` moves 7 → 14 and `CreditError::EscrowAlreadyRecorded` moves 8 → 15, because 7 and 8 were also `SbtError::AlreadyIssued` and `SbtError::SbtNotFound`, so a client reading the raw code could not tell them apart. Badge codes (1–6), SBT codes (7–13) and the shared 2/3 are unchanged. The crate docs now carry one error-code table, and `error_codes_test.rs` fails if two meanings ever share a code.
+
+- **`insurance` (issue #1146):** `borrow_rate` now returns `Result<i128, Error>` and reports overflow as `Error::ArithmeticOverflow` instead of silently returning a rate of `0` (or dividing by `1`), which would have stopped interest accruing. `accrue_internal` propagates the error; the rate formula is unchanged for all real inputs. Tests drive each overflow path through the parametrised curve.
+
+- **`receipt-shard` (issue #1152):** re-anchoring an existing batch no longer adds its leaves to the lifetime `total_leaves` again. A replacement adds only the leaves beyond those it overwrites. Totals already inflated on a deployed shard are not rewritten.
+
+- **`reputation` (issue #1154):** badge and soulbound token ids now start at 1, so 0 can mean "none". Existing ids are not renumbered; on a live deployment that has minted, the next id skips one number.
+
+- **`treasury`, `insurance` (issues #1153, #1155):** the sweep tests assert the token balance change against the event value, and the insurance module documentation describes per-interaction compounding. No behaviour change.
+
+- **CI / supply chain:** Third-party GitHub Actions are pinned to commit SHAs, the optional `budget_macros` dependency is pinned to a fixed `rev` instead of soroban-budget-assert's `main` branch, and the cost-linter and budget-report CI installs use the exact commit their release tag points to. No build output changes; `Cargo.lock` keeps the same `budget_macros` commit.
+
+- **`upto-authorization` (issue #1170):** Correct the inactivity-cancellation docs to state the implemented rule once: the dormancy window is measured from `created_ledger`, so a `0` timeout makes an authorization cancellable from the ledger after creation regardless of its `expiry` (previously `set_inactivity_timeout` claimed `0` waited for expiry, and `Error::NotInactive` described an `expiry + inactivity_timeout` deadline). No behaviour change; adds a regression test for a record whose expiry is later than the cancellation deadline.
+
+- **`receipt-anchor` (issue #1128):** The always-on receipt event schema test (`event_specs.rs`) now actually asserts the canonical `(receipt, action, anchor_id)` topic tuple and the full typed data map for both the `anchor` and `prune` events, and is wired into the test build. It previously asserted nothing and was never compiled.
+
+- **`oracle` (issue #1135):** `set_round_data` now rejects a round whose `updated_at` is ahead of the current ledger with the new `Error::FutureRound` (code 8). A future-dated round otherwise read as perpetually fresh, freezing the feed on one answer. Read-path staleness arithmetic is unchanged.
+
+- **`deploy.sh` (issue #1133):** Abort before the build with a clear error naming `sha256sum`/`shasum` when no SHA-256 tool is available, instead of recording artifact hashes as the placeholder `"unknown"` (and asking a pubnet operator to approve it).
+
+- **`deploy.sh` (issue #1134):** Keep an append-only `deployments/<network>.history.env` alongside the current-pointer `deployments/<network>.env`, so a redeploy no longer erases the record of the previous one. Layout documented in `DEPLOYMENTS.md`.
+- **`state-channel` (issue #1064):** `DelegationCertificate::verify` now rejects zero expiration ledgers with `Error::InvalidAmount` before signature verification, and boundary tests cover the inclusive `sequence == expires_at_ledger` expiry transition.
+
+- **`refund-policy-vdf` (issue #1065):** `calculate_slashing_penalty` rejects `penalty > 100` with `Error::InvalidRatio` and keeps checked arithmetic for overflow-safe slashing on extreme amounts.
+
+- **`multisig-account` (issue #1067):** Add `timelock::prune_expired_queue` so a registered signer or the queued transaction's guardian can reclaim storage for expired entries that never reached quorum, clearing approvals and emitting `QueuePrunedEvent`.
+
+- **`treasury` (issue #1068):** Track `TotalVestingAllocated` in instance storage, reject `add_schedule` allocations exceeding uncommitted float with `Error::InsufficientFloat`, and decrement the counter as beneficiaries claim.- **Docs (issues #1120, #1121, #1122, #1123):** Renumber the RefundVault event reference sections so each number is unique, reword the refund fee note to use emitted fields, state the occupied and retired values in the shared error comment, and use full repository paths in the invariants index. No code or behaviour change.
+- **`refund-vault` (issue #1052):** `sweep_dust` now validates all read-only preconditions before taking the reentrancy lock, and releases it right after the token transfer, so early error returns cannot leave the vault locked.
+
+- **`state-channel` (issue #1053):** `verify_signatures` now rejects empty signer slices with `Error::InvalidSignature` instead of succeeding vacuously.
+
+- **`multisig-account` (issue #1054):** `DEFAULT_TIMELOCK_DELAY` is corrected to 34,560 ledgers (48 hours at ~5s/ledger), and cancelling an already-expired queued transaction now returns `Error::TimelockExpired` (code 19).
+
+- **`refund-policy-time` (issue #1055):** `determine_refund_state` now uses saturating additions for its grace-period and cooldown thresholds, so timestamps near `u64::MAX` expire instead of overflowing.
+- **`common` (issue #1070):** expand the `constant_time_eq` rustdoc with the exact length timing bound (work is linear in `max(a.len(), b.len())`, so secret lengths leak through time and gas) and fixed-width caller guidance; add `docs/CONSTANT_TIME_AUDIT.md` auditing all comparison sites under `contracts/`. No algorithm change.
+
+- **`receipt-anchor` (issue #1069):** expose `incremental_merkle::compute_root` publicly and add `tests/incremental_merkle_parity.rs`, a property suite proving the incremental root matches the ADR-001 batch root and `merkle::fold_proof` for every count 1..=35 and for randomized odd leaf counts.
+- **`deploy.sh` (issues #1158, #1159):** fix deploying `main`. The script now uploads the `ReceiptShard` wasm and passes `shard_wasm_hash` to `ReceiptAnchor.initialize`, passes `VaultInit` to the `RefundVault` constructor, deploys `RefundPolicyTime` when there is a refund window (a windowed vault without it rejects every refund), stops before deploying anything if a wasm is missing, and verifies pubnet deployments by wasm hash instead of a `get_version` function that does not exist. `scripts/check_deploy_args.sh` checks every `deploy` and `invoke` in the script against the contract specs in CI.
+
+- **`receipt-shard` (issue #1157):** `get_shard_diagnostics` no longer miscounts `active_dispute_count` when a batch id ahead of the pruning cursor has no record, for example after `consolidate`. Such a range is read id by id; a clean range is still binary searched.
+- **Breaking (`receipt-anchor` events, ships in 0.4.0, documented for #1139):** `AnchorEvent` and `PruneEvent` carry a leading `shard_id` topic. See [`docs/EVENTS.md`](docs/EVENTS.md) for the old and new tuples.
+
+- **`receipt-anchor`, `refund-vault` (issue #1138):** new read-only `get_version`, which `deploy.sh` now uses to verify a pubnet deployment.
+
+- **`deploy.sh` (issue #1137):** pubnet has no default `TOKEN`; the operator must set it. Testnet and futurenet keep the native-asset default.
+
+- **`reputation`, CI, `deploy.sh` (issues #1172, #1173, #1174, #1175):** the WASM size gate now discovers every `cdylib` workspace member from `Cargo.toml` (keeping the hardcoded list and the `.wasm-budget.json` keys as a union), so `accensa_insurance`, `accensa_oracle`, `accensa_privacy` and `accensa_reputation` are size-checked with measured budgets; an artifact that cannot be read or measured fails the gate instead of reporting size 0. `sha256_of` in `deploy.sh` prints nothing and fails when it cannot hash a file instead of printing `unknown`, and every network now aborts before any `stellar contract deploy` when an artifact hash is missing. The badge store and the dispute tombstone use the shared `accensa_common` persistent TTL policy instead of bare `(100, 518_400)` copies, as do the other reputation call sites. Behaviour is unchanged.
+
+- **`treasury` (issue #1060):** `execute_buyback` and `claim_vested` now hold `accensa_common::reentrancy::ReentrancyGuard`, so a re-entrant DEX router or token is rejected with `Error::ReentrancyBlocked`.
+
+- **`common` (issue #1061):** Add `modules::stream()` and `modules::policy()` short symbols to the standard event schema.
+
+- **`upto-authorization` (issue #1047):** Document the inactivity deadline, buyer authorization and settlement retry timing in [the inactivity guide](docs/UPTO_INACTIVITY.md).
+
+- **`upto-authorization` (issue #1062):** `max_settleable` now delegates tolerance calculation to `accensa_common::math::apply_fee_bps` while keeping overflow-safe rounding.
+
+- **`refund-vault-factory` (issue #1063):** Replace the monolithic vault vector with `VaultCount` and `DataKey::Vault(index)` storage, add `get_vaults_paginated`, and update `get_tvl` to read indexed entries.
+
+- **`common`, `refund-vault-factory`, `cross-chain`, CI (issues #1048, #1049, #1050, #1051):** add checked fee extraction (`extract_fee` now uses `apply_fee_bps` and returns `Result<i128, Error>` with `Error::MathOverflow`), add shared `extend_persistent_ttl` / `extend_persistent_ttl_default` helpers, cover `treasury` and `cross_chain` in the WASM size budget gate, and cancel superseded non-main CI runs with workflow-level concurrency. `cross-chain` now builds as the `cross_chain` cdylib.
+
+- **`cross-chain` (issue #1056):** `execute_withdrawal_to_evm` now publishes outbound bridge events with the canonical `(PROTOCOL, BRIDGE_TOPIC, WITHDRAW_ACTION)` topic tuple so indexers filtering on the root protocol topic receive them.
+
+- **Breaking (`governance`, issue #1057):** Deposits, `get_member_deposit`, `get_total_deposits`, `get_quarantined`, and `RagequitEvent.deposit_burned` now use `i128` instead of `u64`, so token amounts keep full Soroban precision. The constructor rejects negative deposits with `Error::InvalidAmount` (code 36), and quadratic voting uses the new `isqrt_i128` helper.
+
+- **`receipt-anchor` (issue #1058):** `verify_batch_zk_proof` now rejects all-zero `proof.b`, `proof.c`, and `state_root` values in addition to all-zero `proof.a`.
+
+- **`stream-vault` (issue #1059):** `claim_stream` now closes and removes a fully claimed stream once `now >= stop_ledger`, emitting `StreamClaimedEvent` with `amount: 0` and `closed: true` instead of returning `NothingToWithdraw`.
+
+- **State channel (#1196):** Store each watchtower bounty in persistent storage, one entry per channel, instead of the instance entry every call loads. Bounties set before upgrading are not carried over; set them again.
+
+- **Breaking (oracle, #1195):** `initialize` now requires the admin's authorization. Deployments must sign as the admin, and should initialize in the same transaction as the deployment.
+
+- **Multisig account (#1193):** Extend the signer list and each signer weight entry by 518,400 ledgers (~30 days) whenever they are written. An archived weight entry fell back to weight 1 in `__check_auth`'s tally, and an archived list made the total weight 0, refusing every governance change.
+
+- **Stream vault (#1192):** Use the shared `accensa_common` TTL defaults instead of local copies of the same values. Behaviour is unchanged.
+
+- **`state-channel`, `cross-chain`, `governance` (issues #1177, #1179, #1181, #1186):**
+  extend the instance TTL after a successful hashlock reveal, require admin
+  authorization when initializing the cross-chain bridge, correct the dispute
+  window doc comment, and return `Error::TimelockCallMismatch` when a queued
+  governance call's hash changes.
+
+- **Multisig account:** Extend storage through the 14-day approval window on
+  initial and renewed approvals. Rotation now distinguishes zero thresholds,
+  duplicate additions, conflicting edits and zero addresses (errors 15–18).
+
+- **Breaking (state-channel):** Reissue delegation certificates using
+  `accensa:delegation:v2`, followed by the contract address XDR, master and
+  ephemeral keys, expiry and channel ID. V1 signatures no longer verify.
+- **Receipt anchor:** The interval API now configures a one-token bucket.
+  Zero disables it. Reapply previously stored intervals after upgrading.
+
+- **`insurance` (issue #1204): reject zero divisor in `mul_div`.**
+  `mul_div(a, b, c)` now returns `Err(Error::ArithmeticOverflow)` when `c == 0` instead of silently returning `Ok(a)`. Added unit tests covering zero and non-zero divisors.
+
+- **`privacy` (issues #1205, #1206): require creator auth on escrow creation and keep failed proofs non-destructive.**
+  `create_escrow` now takes an authorizing `creator: Address`, calls `creator.require_auth()`, and records `creator` on `Escrow`. `verify_escrow` no longer transitions an escrow to terminal `Rejected` when a proof fails, leaving it `Pending` so a subsequent valid proof can succeed.
+
+- **`treasury` (issues #1207, #1208): emit actual swept principal and reject overflowing vesting schedules.**
+  `sweep_revenue` now emits and returns the actual amount deployed by `strategies::rebalance` instead of the raw pre-sweep `excess`. `VestingSchedule::is_valid` now checks `start.checked_add(duration).is_some()`, so `add_schedule` rejects schedules whose end timestamp overflows `u64`.
+
+- **`governance` (issue #1163):** Clarify how time-weighted lock power contributes to quadratic voting weight. The calculation is unchanged.
+
+- **`governance` (issue #1199): keep optimistic veto marker alive on the deadline ledger.**
+  `optimistic::veto` now extends the temporary `OptimisticVeto` marker TTL by `remaining_ttl.saturating_add(1)` so a veto cast on `now == challenge_deadline_ledger` does not receive a zero TTL and allow a duplicate veto. Added a boundary test at the deadline ledger.
+
+- **`governance` (issue #1066): unify proposal vote tallying.** `Governance::vote` (and `vote_anonymous`) now call `voting::accumulate_quadratic_weight` instead of duplicating inline yes/no weight updates; the unused-code annotation is removed. Tests assert yes/no tallies and dissent tracking stay consistent.
+
+- **`refund-vault` (issue #1071): validate yield strategy interface.** `approve_yield_strategy` and `deploy_to_yield` probe the read-only strategy endpoints (`total_balance`, `accrued_yield`) with `try_invoke_contract` and reject incompatible contracts or plain addresses with the new `Error::InvalidStrategyInterface` (code 333), before any float is transferred.
+
+- **`state-channel` (issue #1072): domain-separate state signatures and nonces by channel id.** `NonceWindow` now records its `channel_id`, `open_channel` creates a fresh window bound to the assigned channel id, and `state_payload` includes the channel id so signatures from an earlier channel lifecycle cannot be replayed on a newly opened channel.
+
+- **`docs` (issue #1073): document multisig timelock and guardian security.** `docs/SECURITY_MODEL.md` gains a multisig timelock and guardian trust section plus compromised-signer/rogue-proposal mitigations, and `docs/MULTISIG_SECURITY.md` documents the queue lifecycle, delay bounds, guardian roles, and emergency runbooks.
+
+- **`treasury`, `refund-vault-factory` (issue #583): return typed admin-guard errors.**
+  Both `require_admin` implementations now return `Error::NotInitialized` when no admin is stored instead of trapping via `.expect(...)`; admin authorization is unchanged. The factory's `set_time_policy_contract` and `set_vdf_policy_contract` now propagate the error through `Result<(), Error>`. Added `admin_guard_test::admin_only_returns_not_initialized_on_a_fresh_instance` in both crates.
+
+- **`refund-vault`, `governance`: keep callers and checks compatible with upstream hardening.**
+  `dust_treasury` preserves its prior trap-on-missing-admin behavior while flash-loan fee forwarding now propagates `NotInitialized` from the fallible fee-recipient helper. Liquid-staking `burn` now checks initialization before user state so a fresh instance reports `NotInitialized` instead of `InsufficientBalance`.
+
+- **`receipt-anchor`: pin proof-length precedence.**
+  `verify_receipt` now rejects proofs longer than `MAX_PROOF_LEN` before looking up the batch, so a missing batch with an oversize proof keeps returning `ProofTooLong` as the pinned boundary tests expect.
+
+- **`treasury` (issues #645, #647): clamp `claimable` at zero and pin the vesting curve.**
+  `VestingSchedule::claimable` now floors at zero when the recorded `claimed`
+  exceeds what has vested, as its documentation already promised; the new
+  `vesting::tests` module covers the cliff boundary, mid-window rounding,
+  saturation, and both `checked_add` overflow paths.
+
+- **`multisig-account` (issue #675) and `receipt-shard` (issue #676): report uninitialized state instead of aborting.**
+  Timelock approvals from an address that is not a signer are rejected with a typed
+  error, and `insert_migrated_batch` reports missing state rather than trapping; each
+  path has its own test in the contract's `tests/` directory.
+
+- **`receipt-shard` (issue #993): skip no-op prune event.**
+  Receipt pruning no longer emits a `ReceiptsPruned` event when 0 batches are
+  removed. Successful pruning continues to emit a single event with the pruning results.
+
+- **`state-channel` (issue #1006): reject self-paying channels at opening.**
+  `open_channel` now returns `Error::InvalidAmount` when the receiver is the
+  contract itself or equals the sender, before any token transfer or channel
+  record is written. `tests/open_channel_validation_test.rs` covers both
+  rejections and a legitimate distinct-party opening.
+
+- **`stream-vault` (issue #1004): add permissionless `extend_stream_ttl`.**
+  The new entry point reloads an existing stream and re-applies the persistent
+  `store()` TTL extension without changing its fields or requiring auth, so a
+  keeper can keep a long-running escrow from archiving. Unknown and cancelled
+  ids return `StreamNotFound`; `tests/extend_stream_ttl_test.rs` pins the TTL
+  bump, unchanged record, no auth, and both error paths.
+
+- **`stream-vault` (issue #1003): cover cancellation after a pre-start pause.**
+  Added `tests/cancel_paused_before_start_test.rs`, which pauses before
+  `start_ledger`, advances into the scheduled interval, and asserts the
+  merchant receives zero and the buyer the full deposit. Test-only.
+
+- **`stream-vault` (issue #1000): refresh instance TTL on pause and resume.**
+  `pause_stream` and `resume_stream` now call `extend_instance_ttl` after their
+  persistent writes, matching `claim_stream` and `cancel_stream`, so a stream
+  left paused cannot let the instance configuration archive. Covered by
+  `tests/pause_resume_ttl_test.rs`.
+
+- **`receipt-anchor`, `receipt-shard` (issues #995, #998): reject re-anchor overwrites and configure bounty asset.**
+  Shards reject duplicate roots via `try_anchor_batch_checked`, and router requires configured `bounty_asset` before deploying shards. (#1085)
+
+- **`refund-policy-vdf` / `refund-policy-time` (issues #980, #981, #982, #983):
+  pin the gaps the suite left open.** `refund-policy-time` gains
+  `tests/statelessness_test.rs`, which reads all three storage maps as the policy
+  contract after each entry point and asserts they stay empty on both the `Time`
+  and the `Vdf` path, plus three control tests so the emptiness assertion cannot
+  pass vacuously, and `tests/state_transition_test.rs`, a 17-row boundary table
+  over `determine_refund_state` (window edge, `+/- 1`, disabled zero window,
+  report-cutoff, `i64::MAX` anchor) with a partition test. `refund-policy-vdf`
+  gains `tests/small_delay_test.rs` for the `delay <= 2` region where
+  `floor(2^T / l)` is 0 and the honest witness is `pi = 1`, including the case
+  that stops that from becoming a blanket pass: `pi = 1` at `delay = 300` is
+  still rejected. The one non-test edit is the module doc in `src/vdf.rs`, which
+  pointed at `vdf_test.rs`; the budget test it means lives in `src/test.rs`, and
+  `tests/modulus_shape_test.rs` now fails if a cited file name is absent, so the
+  pointer cannot go stale again. No entry point, storage key, event or constant
+  changed; WASM size for both contracts is unchanged and inside budget.
+
+- **`receipt-shard` (issue #994): keep the unpayable remainder of a prune bounty
+  accrued.** `claim_prune_bounty` now reads the payout (`min(accrual, contract
+  balance)`) before mutating storage and writes `accrued - payout` back instead
+  of zeroing the accrual. A shortfall — a normal state, since bounties accrue per
+  pruned batch while the contract pays from whatever token balance it holds — is
+  no longer burned: funding the shard later pays the remainder, and the payouts
+  sum to the original accrual. The accrual is still settled *before* the
+  transfer, so a repeated or re-entered claim cannot pay twice, and a
+  zero-accrual claim makes no token call and no storage write. Covered by
+  `tests/bounty_shortfall_test.rs`.
+
+- **`receipt-shard` (issue #992): cover `verify_receipt` proof-length bounds.**
+  Added `tests/verify_receipt_bounds_test.rs` pinning an empty proof against a
+  one-leaf batch (matches, and a different leaf reports `false` rather than an
+  error), a 10-sibling proof for an unanchored id (`BatchNotFound`) and an
+  11-sibling proof for the same id (`ProofTooLong`), which pins that the length
+  guard runs before the storage read. Test-only.
+
+- **`receipt-shard` (issue #991): assert `extend_batch_ttl` really extends.**
+  Added `tests/extend_ttl_test.rs`, which reads the persistent entry's TTL
+  before and after the call and asserts it is extended back to `TTL_EXTEND`
+  once fewer than `TTL_THRESHOLD` ledgers remain, from a caller with no mocked
+  authorization. Also pins `BatchNotFound` for a never-anchored id, with no
+  entry created. A no-op regression would now fail. Test-only.
+
+- **`refund-policy-vdf` (issue #989): property-test every single flipped proof
+  bit.** Added `src/bitflip_test.rs`, which generates one honest proof at delay
+  300 and asserts `Err(Ok(Error::InvalidVdfProof))` for all 1024 bits of
+  `output` and all 1024 bits of `witness`, restoring each byte after the
+  assertion; the untampered pair is asserted to verify first. The prover
+  helpers in `src/test.rs` are only widened to `pub(crate)`. Test-only; the
+  test takes ~22 s locally.
+
+- **`receipt-anchor` (issue #953): an out-of-range anchor interval reports a bad
+  argument, not a bad batch.** `set_min_anchor_interval` rejected an interval
+  above `MAX_ANCHOR_INTERVAL` (86,400) with `Error::BatchTooLarge`, the code
+  `anchor_batch` returns when the receipt count exceeds `MAX_BATCH_SIZE`; a
+  mistyped interval read back as a batch problem and a client switching on the
+  code retried with a smaller batch. It now returns `Error::InvalidAmount`, and
+  the rustdoc states the accepted range as `0..=86_400`, ceiling inclusive.
+  The range itself is unchanged and no error code was added or renumbered.
+  `tests/anchor_interval_error.rs` pins both sides of the boundary.
+
+- **`receipt-anchor` (issues #951, #954, #956): three guards that had no test
+  reaching them.** Test-only. `tests/shard_root_isolation.rs` (#951) anchors
+  into two shards before querying the other, so `verify_receipt_by_root` walks
+  a *populated* foreign buffer and answers `Error::RootNotFound`; the existing
+  test queried a shard that had never anchored, which falls into the
+  empty-buffer case, so dropping `shard_id` from the storage key passed it.
+  `tests/shard_id_registry.rs` (#954) re-anchors into shards that are already
+  registered, which is the repeat the `any` dedupe guard in
+  `register_shard_id` exists for and which nothing exercised; an
+  unconditional append makes `get_shard_ids` return `[5, 9, 5, 9]`.
+  `tests/accept_admin_cold_path.rs` (#956) re-reads `get_admin` and
+  `get_pending_admin` after each rejected `accept_admin` instead of asserting
+  only the returned code.
+
+- **`refund-policy-time` (issue #979): pin `max_report_age = 0` to same-second
+  reports.** Added `tests/max_age_zero_test.rs` with its own mock delivery
+  oracle: a `Lost` report stamped at the claim's second is honoured and
+  overrides an expired window, the same report one second older is ignored and
+  the claim is rejected `WindowExpired`. Records that zero is the strictest age,
+  not a disabled check, unlike `window` and `deadline`. Test-only.
+
+- **`refund-policy-time` (issue #978): foreign params shapes error, they do not
+  trap.** Added `tests/params_schema_test.rs` asserting a real `VdfPolicyParams`
+  blob, a map missing `window`, an empty map, an `oracle` key holding a
+  non-address, an oracle shape missing `window`, and a non-numeric `window` each
+  return `Error::InvalidPolicyParams` through `try_evaluate`. Test-only; no row
+  traps, so the decode mapping in `src/lib.rs` is unchanged.
+
+- **`refund-policy-time` (issue #977): reject an oracle that is the policy itself.**
+  `oracle::evaluate` now returns `Error::InvalidPolicyParams` when
+  `TimeOraclePolicyParams::oracle` equals `env.current_contract_address()`,
+  before any dispatch. The policy exports only `evaluate`, so the self-call
+  failed at dispatch and fell back to the clock gates: `window: 0` there
+  admits a claim with no usable report. Covered by
+  `tests/oracle_self_reference_test.rs`.
+
+- **`refund-policy-time` (issue #975): window gate fails closed on `u32` overflow.**
+  `check_time_gates` now computes `paid_at_ledger + window` with `checked_add`
+  and treats an unrepresentable sum as `Error::WindowExpired`. Previously the
+  addition overflowed into a host abort for an anchor within `window` of
+  `u32::MAX`, so one malformed payment anchor made a class of claims uncallable
+  instead of denied. `tests/window_overflow_test.rs` pins the denial and shows
+  every representable verdict is unchanged.
+
+- **`refund-vault` (issue #971): the reserve/deploy ratio limits are pinned at
+  10_000 bp.** Added `tests/reserve_ratio_bounds.rs`, a table of `0, 1, 2_000,
+  10_000, 10_001, u32::MAX` over both setters: every value at or below the limit
+  is stored and read back through `get_yield_info`, every value above it returns
+  `Error::InvalidRatio` *and leaves the previously accepted ratio in place* -
+  asserted against a sentinel written first, because the unwritten
+  `max_deploy_ratio` reads back as 10_000 and so cannot tell "not stored" from
+  "reset to the default". Storing the value before the check is not itself
+  observable for the same host-revert reason, and that mutation was confirmed
+  to survive. One row runs with authorisation unmocked to show the
+  range check sits above the admin read, and the two setters are compared per
+  row so the shared boundary cannot drift in one edit. #965's pair rule answers
+  the same `InvalidRatio` for a different reason, so every row here holds the
+  counterpart either unset or at 0 bp and cannot be asserting that rule by
+  accident. Test-only.
+
+- **`refund-vault` (issue #970): a successful `withdraw` bumps the shared nonce
+  exactly once.** Added `tests/withdraw_nonce.rs`, which reads the counter
+  before each withdrawal and asserts the pair the convention promises - the
+  counter one higher afterwards, and `WithdrawEvent.nonce` equal to the value
+  read *before* the call - across two withdrawals from a nonzero baseline. It
+  then shows a `SelfTransfer` or `InsufficientFloat` rejection leaves the nonce
+  a caller already read intact and its retry succeeds with it. Where the bump
+  sits inside `withdraw` is not test-observable - a contract-level error makes
+  the host revert the failed invocation, and a mutation that moves the bump
+  above the float check survives - so this pins the guarantee, not the line
+  order. Test-only.
+
+- **`refund-vault` (issue #969): one emergency-stop guard, not nine copies.**
+  The five-line `DataKey::IsPaused` read repeated across `deposit`, `refund`,
+  `claim_batch`, `process_batch`, `withdraw`, `distribute_yield`,
+  `deploy_to_yield`, `withdraw_from_yield` and `harvest_yield`; `grep -c
+  Error::Paused contracts/refund-vault/src/lib.rs` went from 9 to 1. They now
+  call a private `ensure_not_paused(&Env)`, placed beside `increment_nonce` and
+  with no check reordered inside any caller. `tests/paused_guard_parity.rs`
+  drives all nine - including `claim_batch`, `process_batch` and
+  `distribute_yield`, which no paused test reached before - and asserts each
+  answers `Error::Paused` while stopped and its own first check after `unpause`.
+
+- **`refund-vault` (issue #968): a second `propose_policy` replaces the pending
+  one and its clock.** Added `tests/policy_proposal_replacement.rs`. Proposing
+  at ledger 10 and again at 10,010 is only half the contract: the stored
+  `proposed_at_ledger` is what `execute_policy` times against, so the file
+  asserts `get_pending_policy` returns the second proposal alone, that
+  execution is still refused at `10 + POLICY_TIMELOCK`, one ledger short of the
+  second proposal's expiry, and that it applies the second proposal and clears
+  the slot on that expiry. Test-only.
+
+- **`refund-vault` (issue #965): reject a reserve/ceiling pair that cannot both
+  be honoured.** `set_reserve_ratio` and `set_max_deploy_ratio` each capped their
+  own value at 10,000 bp and never read the other key, so `8000` plus `5000`
+  stored cleanly while `deploy_to_yield`'s reserve floor stopped deployment at
+  20 % - the configured 50 % ceiling could never bind. Both setters now read the
+  counterpart as an `Option` through one `ratios_compatible` helper and reject a
+  sum above 10,000 bp with the existing `Error::InvalidRatio`; an unset
+  counterpart is not validated, because the effective defaults (0 and 10,000) are
+  not a pair anyone configured. `tests/ratio_sum_invariant.rs` covers both write
+  orders, the exact-10,000 and one-over boundaries, and the recovery path. Two
+  pre-existing fixtures set `(10_000, 10_000)` and `(5000, 10_000)` and are now
+  invalid input, so their ratio arguments changed (`src/yield_tests.rs`,
+  `tests/yield_events.rs`); their assertions are untouched.
+- **`refund-vault` (issue #964): pin the claim-cooldown window's boundary and
+  scope.** `src/test.rs` set a 100-second cooldown and jumped 200 seconds ahead,
+  so neither the second at which the gate opens nor whose clock it is had ever
+  been asserted. `tests/claim_cooldown_window.rs` claims at 1,000, rejects at
+  1,099 and accepts at 1,100, then shows a *different* recipient against a
+  *different* payment ref is still rejected at 1,150 - the gate reads one
+  vault-global `DataKey::LastClaim`, which is what `set_claim_cooldown`'s
+  "same recipient" doc comment gets wrong. Also covers a zero cooldown claiming
+  twice in one second, and that a rejection leaves both `get_nonce()` and the
+  caller's user nonce alone so the retry reuses its number.
+- **`refund-vault` (issue #966): cover `deploy_to_yield`'s guards.**
+  `tests/deploy_to_yield_guards.rs` reaches the one state no public call can
+  produce - a registered strategy whose `DataKey::ApprovedStrategy` entry is
+  gone, which `revoke_yield_strategy` never leaves behind because it
+  unregisters in the same call - and asserts `StrategyNotApproved`, against the
+  `StrategyNotSet` the public path does report. It then fixes where a 20 %
+  reserve floor and a 50 % ceiling each take over: 500,000 of 1,000,000 is
+  admitted, 500,001 is `DeploymentExceedsMax`, 900,000 is `InsufficientReserve`
+  (the reserve is read first, so an amount breaking both names only one), and a
+  call above the liquid float is `InsufficientFloat` before either ratio is
+  consulted.
+- **`refund-vault` (issue #967): test that `withdraw` recalls only the
+  shortfall.** `withdraw` runs `strategy::ensure_liquidity` before its own float
+  check, and only the happy path was covered.
+  `tests/withdraw_strategy_recall.rs` deploys 800,000 of a 1,000,000 deposit and
+  asserts a 150,000 withdrawal leaves all 800,000 deployed, a 500,000 withdrawal
+  recalls exactly the 300,000 difference rather than the whole position, an exact
+  1,000,000 withdrawal empties it, and a 1,000,001 withdrawal reports
+  `InsufficientFloat` with the vault's `DeployedPrincipal`, the strategy's own
+  ledger, both balances and the nonce all unchanged - the recall that ran inside
+  the reverted call did not persist.
+
+- **`receipt-anchor` (issue #958): store the root ring buffer in persistent
+  storage.** `push_shard_root` wrote `DataKey::ShardRootBuffer(shard_id)` into
+  the router's *instance* entry, so a full 100-root history (~3.2 KB) grew the
+  single entry every call to the contract loads and archives - once per logical
+  shard. The buffer is now its own persistent entry per `shard_id`, extended
+  with the same `TTL_THRESHOLD` / `TTL_EXTEND` pair the rate-limit bucket uses;
+  `verify_receipt_by_root` and `get_root_buffer` read from persistent storage.
+  `tests/root_buffer_storage.rs` pins the tenancy, the 100-entry cap, and that
+  anchoring pays rent.
+- **`receipt-anchor` (issue #957): cover the rate-limit refill schedule.**
+  `tests/rate_limit_refill.rs` exercises the burst-2 window, the reject at the
+  interval boundary, and a call arriving more than one interval late - where the
+  interval clock restarts from the *late* call, not from the previous one.
+- **`receipt-anchor` (issue #955): prove a pending admin transfer grants
+  nothing.** `tests/admin_transfer_pending.rs` asserts the proposed admin cannot
+  act while the transfer is pending, that the swap happens only on
+  `accept_admin`, and that the refusal is a host-level authorization failure
+  rather than a contract error.
+- **`receipt-anchor` (issue #960): give the re-initialization guard teeth.**
+  `tests/reinitialize_guard.rs` replays `initialize` with a *different* admin and
+  an all-zero shard wasm hash, then anchors. Guarding after the writes would
+  rewrite the pinned hash and fail the anchor, so the assertion discriminates
+  the ordering instead of only the return value.
+- **`refund-policy-vdf` (issue #984): prove output/witness reduction to canonical form.**
+  Added `tests/reduction_test.rs` covering a non-canonical envelope `y + N`,
+  a witness `N + 1` and `N`, and a congruence-broken envelope, asserting the
+  Wesolowski verifier folds each back mod `N` and rejects the degenerate
+  cases with `Error::InvalidVdfProof`.
+- **`refund-policy-vdf` (issue #985): fuzz that `evaluate` rejects with typed errors, never traps.**
+  Added `src/fuzz_test.rs`, a deterministic xorshift64 driver running 2000
+  cases each over well-formed `VdfPolicyParams` crossed with random 256-byte
+  proofs and random `PolicyContext` shapes. Every outcome must be a typed
+  `Ok(Ok(()))` or `Err(Ok(Error::*))`; a `HostError` trap fails the run.
+- **`refund-policy-vdf` (issue #986): validate the slashing penalty instead of paying out.**
+  `calculate_slashing_penalty` now returns `Result<i128, Error>` and rejects
+  `amount < 0` and `penalty > 100` with `Error::InvalidAmount` instead of
+  silently clamping or producing a negative penalty (which the vault then
+  subtracted as a payout). `src/slashing_overflow_tests.rs` updated for the
+  new signature; `tests/slashing_bounds_test.rs` added.
+- **`refund-policy-vdf` (issue #987): pin slashing arithmetic across accepted bounds.**
+  Added `tests/slashing_table_test.rs`, a table of nine
+  `(amount, penalty, expected)` rows covering `0`, `1`, `50`, `100` percent
+  and the fractional-truncation boundary, using a signature-agnostic local
+  adapter so it stays valid whether the return is `i128` or `Result`.
+- **`refund-policy-vdf` (issue #988): expose modulus fingerprint getter.**
+  Added read-only `get_modulus_fingerprint() -> BytesN<32>` returning
+  `sha256(MODULUS)` to identify the fixed VDF group, with integration test
+  pinning the digest and rejecting the all-zero modulus hash.
+- **`receipt-shard` (issue #990): pin Merkle-depth bounds in diagnostics.**
+  Added integration coverage anchoring batch counts `0, 1, 2, 1000, 2049,
+  u32::MAX` and asserting `max_merkle_depth`/`consistent` diagnostics,
+  including degradation (not trap) at `u32::MAX`.
+- **`stream-vault` (issue #999): expose stream creation count getter.**
+  Added read-only `get_stream_count() -> u64` backed by the monotonic
+  `StreamCount` counter, with integration test covering initial zero,
+  increments on creation, and no decrement on cancellation.
+- **`stream-vault` (issue #1001): pin stream id monotonicity after cancel.**
+  Added integration test proving cancelled stream ids are never reused, removed
+  ids stay unavailable (`StreamNotFound`), and surviving streams keep
+  independent accounting.
+
+- **`treasury` (issue #1016): cover get_deployed_total and get_yield_earned on fresh treasury.**
+  Added integration tests asserting `get_deployed_total` and `get_yield_earned` return
+  zero on initialized treasury with empty allocations and remain zero after neutral recalls.
+- **`treasury` (issue #1017): ensure_liquidity reports shortfall with InsufficientBalance.**
+  `ensure_liquidity` now validates that recalled liquidity meets the required
+  balance, returning `Error::InsufficientBalance` on shortfalls.
+- **`treasury` (issue #1018): property-test split_by_weights sums and dust allocation.**
+  Added property-based tests verifying partition sum conservation and deterministic
+  dust assignment to earliest index among tied maximum weights.
+- **`treasury` (issue #1019): reject treasury as its own vesting schedule beneficiary.**
+  `add_schedule` now validates that `beneficiary != env.current_contract_address()`,
+  returning `Error::InvalidSchedule` to prevent self-transfer lockups.
+- **`treasury` (issue #1020): cover execute_buyback threshold and slippage guards.**
+  Added integration tests asserting buybacks below minimum order threshold and those
+  violating slippage floors are rejected with balances intact.
+- **`treasury` (issue #1021): reject under-delivering strategy recalls.**
+  Added integration test asserting that strategies transferring less than reported
+  are rejected with `StrategyUnderpaid` without corrupting allocations.
+- **`treasury` (issue #1022): track and expose schedule count.**
+  Maintained monotonic schedule counter in instance storage incremented on each
+  `add_schedule` call, exposed via public `get_schedule_count` getter.
+- **`governance` (issue #1025): pin 32-member governance capacity limit.**
+  Added integration tests proving governance initializes with 32 members and rejects
+  a 33rd member with `InvalidMembers`.
+
+- **`state-channel` (issue #1007): share state validation between update_state paths.**
+  Extracted common channel phase validation, balance checks, nonce window
+  consumption, storage update, and event emission into private helper
+  `apply_state_update`, called by both direct and delegated state updates.
+- **`multisig-account` (issue #1028): deduplicate delegate addresses in `tally_weight`.**
+  `tally_weight` now deduplicates approvers to ensure a delegate listed multiple
+  times is counted only once toward the multisig threshold.
+- **`multisig-account` (issue #1030): expose `remaining_today` allowance view.**
+  Added public read-only getter `remaining_today` on `MultisigAccount` to query
+  unspent daily spending allowance for a given signer and token.
+- **`upto-authorization` (issue #1032): pin authorization digest against domain separator edits.**
+  Added integration test `authorization_digest` asserting equality of
+  `get_authorization_digest` against a fixed golden reference digest.
+
+- **`soroban-sdk` 27.0.6 → 29.0.1.** SDK 29 removes
+  `contracttype(export = false)` (the spec is now limited to types reachable
+  from the contract boundary), so the attribute is dropped from the storage-key
+  enums in `contracts/common/src/keys.rs` and `contracts/refund-vault/src/lib.rs`;
+  they stay out of the spec because no entry point accepts or returns them.
+  `deploy_v2` and `update_current_contract_wasm` are deprecated in favour of
+  `deploy_contract(ContractExecutable::Wasm(_), ..)` and
+  `update_current_contract(..)` in the vault factory, shard router and budget
+  test deployers. Contract behaviour is unchanged. CI now builds through
+  stellar-cli (`stellar contract build --optimize=false`), which SDK 29
+  requires to shake the contract spec. The Changelog gate reads the changed-file
+  list through a here-string, so a large PR no longer trips SIGPIPE under
+  `pipefail` and reports a false "CHANGELOG.md was not updated".
+
+- **Internal: `ctutils` bumped to 0.4.4 and clippy 1.100 `needless_bool`
+  fixed.** The lockfile bump clears RUSTSEC-2026-0385 from the `cargo deny`
+  gate; `zk_verifier`'s two structural pre-filters now return the negated
+  all-zero flag directly. No contract behavior change.
 - **`multisig-account` (issue #598): Tier A CPU budget suite for `execute_batch`
   and `rotate_signers_and_threshold`.** `execute_batch` at 1, 5 and 20 calls
   and a 10-signer rotation are gated with `#[budget_cpu_lt]` ceilings in the new
@@ -1462,6 +1987,8 @@ proof)` for randomness-verification flows, and its cost is pinned by a
   pure-Wasm sha2 rewrite; `refund` CPU 397,721 → 477,714; `refund_vault.wasm`
   37,376 → 56,320 bytes; `receipt_anchor.wasm` 24,576 → 33,792 bytes on the
   current toolchain).
+
+- **`oracle` & `deploy.sh` (issues #1124, #1125, #1126, #1127):** `deploy.sh` now accepts only `testnet`, `futurenet` and `pubnet`, and the pubnet gate also refuses untracked files. `set_round_data` and `validate_round` now reject a round whose `started_at` is after `updated_at` as `IncompleteRound`. The shared error enum declarations are in ascending numeric order; no variant or discriminant changed.
 
 ## [0.3.0] — 2026-08-26
 

@@ -111,12 +111,34 @@ test that produces the value.
 | `authorize` | `upto-authorization` | 713,619 | Not measured (1) | `contracts/upto-authorization/src/budget_test.rs:72` (`budget_authorize`, `:76`) | Tier A WASM | 2026-10-16 |
 | `settle` (at cap) | `upto-authorization` | 985,389 | Not measured (1) | `contracts/upto-authorization/src/budget_test.rs:84` (`budget_settle_at_cap`, `:88`) | Tier A WASM | 2026-10-16 |
 | `settle` (1-unit minimum) | `upto-authorization` | 985,389 | Not measured (1) | `contracts/upto-authorization/src/budget_test.rs:97` (`budget_settle_at_min_boundary`, `:101`) | Tier A WASM | 2026-10-16 |
-| `refund` | `refund-vault` | 704,621 | 197,217 | `contracts/refund-vault/src/fuzz_test.rs:390-391` (`test_refund_resource_cost_budget`, `:394`) | test-host regression | 2026-08-30 |
+| `refund` | `refund-vault` | 651,939 | 229,690 | `contracts/refund-vault/src/fuzz_test.rs:391-392` (`test_refund_resource_cost_budget`, `:395`) | test-host regression | 2026-11-18 |
 | `anchor_batch` (N=1000) | `receipt-anchor` | 1,881,937 | 3,981,062 | `contracts/receipt-anchor/src/fuzz_test.rs:1064-1065` (`benchmark_gas_and_cpu_instructions`, `:1076`) | test-host regression | 2026-09-24 |
 | `verify_receipt` (4-leaf) | `receipt-anchor` | 780,762 | 1,378,946 | `contracts/receipt-anchor/src/fuzz_test.rs:1072-1073` (`benchmark_gas_and_cpu_instructions`, `:1076`) | test-host regression | 2026-08-29 |
 
 The `verify_receipt_leaf` values are in the table above; that test is the only
 source for them (`contracts/receipt-anchor/src/budget_test.rs:245`).
+
+#### Why the two `settle` rows match
+
+The CPU cost of `settle` does not depend on the amount: the amount is a
+fixed-width `i128` that is compared and passed to the token, and every amount
+takes the same path. Settling 1, 10, 500, 999 and 1000 units of a 1000-unit
+authorization, each on a fresh `Env` with the budget reset just before the
+call, measured the same figures on 2026-12-19:
+
+| `actual` | CPU instructions | Memory (bytes) |
+| --- | --- | --- |
+| 1 | 954,595 | 1,307,748 |
+| 10 | 954,595 | 1,307,748 |
+| 500 | 954,595 | 1,307,748 |
+| 999 | 954,595 | 1,307,748 |
+| 1000 | 954,595 | 1,307,748 |
+
+The wasm was built as CI builds it (`stellar` 28.1.0 with `--optimize=false`,
+then `scripts/optimize_wasm.sh` with `wasm-opt` 133) and run with
+`--features budget-assert`. The total is about 3% below the committed 985,389,
+which was measured on 2026-10-16. The committed baseline and its 1,135,000
+ceiling (985,389 * 1.15) are unchanged.
 
 (1) No memory baseline is committed for `authorize` or `settle`: the Tier A
 `#[budget_cpu_lt]` gates assert CPU only. Memory baselines exist only for the
@@ -137,8 +159,8 @@ test-host regressions listed above.
 
 CPU limit is 100,000,000 instructions (`budget.toml:27`,
 `contracts/receipt-anchor/src/budget_test.rs:237`). Memory limit is 40 MiB =
-41,943,040 bytes (`contracts/receipt-anchor/src/budget_test.rs:238`;
-`budget.toml:28` rounds this to 40,000,000).
+41,943,040 bytes (`contracts/receipt-anchor/src/budget_test.rs:238`, matching the
+network limits listed in `budget.toml`).
 
 Measured values below are the committed baselines from the Resource Results
 section; percentages are `baseline / network limit`. The 15% gate ceiling is

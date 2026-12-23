@@ -89,7 +89,7 @@ use soroban_sdk::{
     BytesN, Env, Symbol, Val, Vec,
 };
 
-use voting::{quadratic_weight, register_deposit};
+use voting::{accumulate_quadratic_weight, quadratic_weight, register_deposit};
 
 contractmeta!(key = "name", val = "Governance");
 contractmeta!(key = "version", val = env!("CARGO_PKG_VERSION"));
@@ -186,6 +186,15 @@ pub enum Error {
     TimelockNotExpired = 33,
     /// The proposal is already in the timelock queue (issue #447).
     AlreadyQueued = 34,
+    /// The proposal's call no longer matches the hash recorded when it was
+    /// queued.
+    TimelockCallMismatch = 35,
+    /// A math input was negative, such as a negative token deposit passed to
+    /// the i128 integer square root.
+    InvalidAmount = 36,
+    /// A proposal target is not allowed, such as the governance contract
+    /// itself on the optimistic track.
+    InvalidTarget = 37,
 }
 
 /// Storage keys for governance's instance settings, member deposits, proposals and per-voter markers.
@@ -343,7 +352,7 @@ pub struct RagequitEvent {
     #[topic]
     pub voter: Address,
     /// Raw deposit removed from the member and quarantined (burned).
-    pub deposit_burned: u64,
+    pub deposit_burned: i128,
     /// Pro-rata treasury tokens transferred to the member.
     pub payout: i128,
 }
@@ -378,7 +387,7 @@ impl Governance {
     pub fn __constructor(
         env: Env,
         members: Vec<Address>,
-        deposits: Vec<u64>,
+        deposits: Vec<i128>,
         threshold_bps: u32,
         voting_period_ledgers: u32,
     ) -> Result<(), Error> {
@@ -396,10 +405,13 @@ impl Governance {
         }
 
         let mut total_weight: u64 = 0;
-        let mut total_deposits: u64 = 0;
+        let mut total_deposits: i128 = 0;
         // `members` and `deposits` have equal length (checked above), so the
         // zip pairs every member with its own deposit and never runs short.
         for (member, deposit) in members.iter().zip(deposits.iter()) {
+            if deposit < 0 {
+                return Err(Error::InvalidAmount);
+            }
             if deposit == 0 {
                 return Err(Error::InvalidMembers);
             }
@@ -553,10 +565,8 @@ impl Governance {
             .temporary()
             .extend_ttl(&voted_key, remaining_ttl, remaining_ttl);
 
-        if support {
-            proposal.yes_weight = proposal.yes_weight.saturating_add(weight);
-        } else {
-            proposal.no_weight = proposal.no_weight.saturating_add(weight);
+        accumulate_quadratic_weight(&mut proposal, weight, support);
+        if !support {
             // Record dissent so this member can ragequit if the proposal is
             // later approved (issue #411). The marker outlives the voting
             // window by the full ragequit window plus grace, so it is still
@@ -702,11 +712,7 @@ impl Governance {
         env.storage()
             .temporary()
             .extend_ttl(&image_key, remaining_ttl, remaining_ttl);
-        if support {
-            proposal.yes_weight = proposal.yes_weight.saturating_add(weight);
-        } else {
-            proposal.no_weight = proposal.no_weight.saturating_add(weight);
-        }
+        accumulate_quadratic_weight(&mut proposal, weight, support);
         env.storage().persistent().set(&key, &proposal);
         AnonymousVoteCast {
             proposal_id,
@@ -937,11 +943,11 @@ impl Governance {
     }
 
     /// Read-only: a member's raw deposit, or `0` if not a member.
-    pub fn get_member_deposit(env: Env, member: Address) -> u64 {
+    pub fn get_member_deposit(env: Env, member: Address) -> i128 {
         env.storage()
             .persistent()
             .get(&DataKey::MemberDeposit(member))
-            .unwrap_or(0)
+            .unwrap_or(0i128)
     }
 
     /// Read-only: sum of every member's quadratic weight.
@@ -978,11 +984,11 @@ impl Governance {
 
     /// Read-only: sum of every member's raw deposited tokens — ragequit's
     /// pro-rata denominator (issue #411).
-    pub fn get_total_deposits(env: Env) -> u64 {
+    pub fn get_total_deposits(env: Env) -> i128 {
         env.storage()
             .instance()
             .get(&DataKey::TotalDeposits)
-            .unwrap_or(0)
+            .unwrap_or(0i128)
     }
 
     /// Read-only: the SEP-41 treasury token configured for ragequit, if any
@@ -993,11 +999,11 @@ impl Governance {
 
     /// Read-only: the deposit a member redeemed (burned) via ragequit, or
     /// `0` if they never ragequit (issue #411).
-    pub fn get_quarantined(env: Env, member: Address) -> u64 {
+    pub fn get_quarantined(env: Env, member: Address) -> i128 {
         env.storage()
             .persistent()
             .get(&DataKey::Quarantined(member))
-            .unwrap_or(0)
+            .unwrap_or(0i128)
     }
 
     /// Read-only: whether `member` already ragequit against `proposal_id`
@@ -1058,7 +1064,7 @@ impl Governance {
     fn member_deposit(env: &Env, member: &Address) -> Result<(), Error> {
         env.storage()
             .persistent()
-            .get::<_, u64>(&DataKey::MemberDeposit(member.clone()))
+            .get::<_, i128>(&DataKey::MemberDeposit(member.clone()))
             .ok_or(Error::NotAMember)?;
         Ok(())
     }

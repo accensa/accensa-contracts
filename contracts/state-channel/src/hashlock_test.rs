@@ -7,7 +7,7 @@ use crate::hashlock::HashlockPaymentState;
 use crate::htlc::HtlcState;
 use ed25519_dalek::{Signer, SigningKey};
 use soroban_sdk::{
-    testutils::{Address as _, Events as _, Ledger as _},
+    testutils::{storage::Instance as _, Address as _, Events as _, Ledger as _},
     token::{StellarAssetClient, TokenClient},
     Address, Bytes, BytesN, Env, Event,
 };
@@ -51,12 +51,14 @@ fn sign_state(
     env: &Env,
     sk: &SigningKey,
     sender_pubkey: &BytesN<32>,
+    channel_id: u64,
     state: &StateUpdate,
 ) -> BytesN<64> {
-    let mut msg = [0u8; 56];
+    let mut msg = [0u8; 64];
     msg[..32].copy_from_slice(&sender_pubkey.to_array());
-    msg[32..40].copy_from_slice(&state.nonce.to_be_bytes());
-    msg[40..56].copy_from_slice(&state.balance.to_be_bytes());
+    msg[32..40].copy_from_slice(&channel_id.to_be_bytes());
+    msg[40..48].copy_from_slice(&state.nonce.to_be_bytes());
+    msg[48..64].copy_from_slice(&state.balance.to_be_bytes());
     BytesN::from_array(env, &sk.sign(&msg).to_bytes())
 }
 
@@ -238,7 +240,7 @@ fn close_with_preimage_rejects_a_wrong_preimage_atomically() {
         nonce: 1,
         balance: 400,
     };
-    let sig = sign_state(&env, &sk, &sender_pubkey, &state);
+    let sig = sign_state(&env, &sk, &sender_pubkey, channel_id, &state);
 
     // Valid signature, wrong secret: the reveal fails and nothing about the
     // close is recorded — the invoice is not lost, the channel stays open.
@@ -272,7 +274,7 @@ fn close_with_preimage_settles_the_invoice_without_waiting() {
         nonce: 1,
         balance: 400,
     };
-    let sig = sign_state(&env, &sk, &sender_pubkey, &state);
+    let sig = sign_state(&env, &sk, &sender_pubkey, channel_id, &state);
 
     client.close_channel_with_preimage(
         &channel_id,
@@ -324,7 +326,7 @@ fn close_with_preimage_rejects_revealing_twice() {
         nonce: 1,
         balance: 100,
     };
-    let sig = sign_state(&env, &sk, &sender_pubkey, &state);
+    let sig = sign_state(&env, &sk, &sender_pubkey, channel_id, &state);
     // ...so the close-time reveal cannot credit it a second time.
     assert_eq!(
         client.try_close_channel_with_preimage(
@@ -470,4 +472,48 @@ fn refund_and_resolve_each_release_exactly_their_own_amount() {
     assert_reserve_invariant(&client, channel_id, &[payment_id], 0);
     assert_eq!(client.get_channel(&channel_id).balance, 120);
     assert_eq!(client.get_reserved_escrow(&channel_id), 120);
+}
+
+#[test]
+fn reveal_preimage_extends_instance_ttl_only_on_success() {
+    let (env, client, _token, sender, receiver) = setup();
+    let channel_id = client.open_channel(&sender, &receiver, &pk(&env), &500, &100);
+    let payment_id = client.add_hashlock_payment(&channel_id, &hash(&env, b"ttl-secret"), &100);
+
+    let initial_ttl = env.as_contract(&client.address, || env.storage().instance().get_ttl());
+    assert!(initial_ttl > crate::TTL_THRESHOLD);
+
+    // Advance the ledger so remaining instance TTL falls below TTL_THRESHOLD.
+    let start_seq = env.ledger().sequence();
+    env.ledger()
+        .set_sequence_number(start_seq + initial_ttl - (crate::TTL_THRESHOLD / 2));
+
+    let ttl_before = env.as_contract(&client.address, || env.storage().instance().get_ttl());
+    assert!(
+        ttl_before <= crate::TTL_THRESHOLD,
+        "instance TTL should be below threshold before reveal: {ttl_before}"
+    );
+
+    // An error path (wrong preimage) must not extend the instance TTL.
+    assert_eq!(
+        client.try_reveal_preimage(&channel_id, &payment_id, &preimage_bytes(&env, b"wrong")),
+        Err(Ok(Error::InvalidPreimage))
+    );
+    let ttl_after_err = env.as_contract(&client.address, || env.storage().instance().get_ttl());
+    assert_eq!(ttl_after_err, ttl_before);
+
+    // A successful reveal writes the channel and extends the instance TTL.
+    let credited = client.reveal_preimage(
+        &channel_id,
+        &payment_id,
+        &preimage_bytes(&env, b"ttl-secret"),
+    );
+    assert_eq!(credited, 100);
+
+    let ttl_after = env.as_contract(&client.address, || env.storage().instance().get_ttl());
+    assert!(
+        ttl_after > ttl_before,
+        "reveal must extend instance TTL: before={ttl_before}, after={ttl_after}"
+    );
+    assert_eq!(ttl_after, crate::TTL_EXTEND);
 }

@@ -44,7 +44,7 @@
 
 #![no_std]
 
-use accensa_common::storage::extend_instance_ttl;
+use accensa_common::storage::{extend_instance_ttl_default, DEFAULT_TTL_BUMP};
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contractmeta, contracttype, token,
     Address, Env,
@@ -56,11 +56,6 @@ contractmeta!(
     key = "repo",
     val = "https://github.com/accensa/accensa-contracts"
 );
-
-/// Approximately 30 days of ledgers at ~5 seconds per ledger.
-const TTL_EXTEND: u32 = 518_400;
-/// Remaining TTL below which the instance TTL is bumped.
-const TTL_THRESHOLD: u32 = 100;
 
 /// Errors are local to this contract rather than added to
 /// `accensa_common::Error`: every contract that exposes the shared enum
@@ -219,11 +214,11 @@ pub fn streamed_amount(stream: &DisbursementStream, now: u32) -> i128 {
         .map_or(stream.deposit, |v| v.min(stream.deposit))
 }
 
-fn merchant(env: &Env) -> Address {
+fn merchant(env: &Env) -> Result<Address, Error> {
     env.storage()
         .instance()
         .get(&DataKey::Merchant)
-        .expect("initialized in the constructor")
+        .ok_or(Error::NotInitialized)
 }
 
 /// The token contract this vault streams, or [`Error::NotInitialized`] when
@@ -252,7 +247,7 @@ fn store(env: &Env, stream_id: u64, stream: &DisbursementStream) {
     let extend_to = stream
         .stop_ledger
         .saturating_sub(env.ledger().sequence())
-        .saturating_add(TTL_EXTEND)
+        .saturating_add(DEFAULT_TTL_BUMP)
         .min(env.storage().max_ttl());
     env.storage()
         .persistent()
@@ -272,7 +267,7 @@ impl StreamVault {
     pub fn __constructor(env: Env, merchant: Address, token: Address) {
         env.storage().instance().set(&DataKey::Merchant, &merchant);
         env.storage().instance().set(&DataKey::Token, &token);
-        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
+        extend_instance_ttl_default(&env);
     }
 
     /// Open a stream: `buyer` escrows `deposit`, which streams to the
@@ -344,7 +339,7 @@ impl StreamVault {
         }
         .publish(&env);
 
-        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
+        extend_instance_ttl_default(&env);
         Ok(stream_id)
     }
 
@@ -358,8 +353,23 @@ impl StreamVault {
     /// - `NothingToWithdraw`: nothing has streamed since the last claim.
     pub fn claim_stream(env: Env, stream_id: u64) -> Result<i128, Error> {
         let mut stream = load(&env, stream_id)?;
-        let amount = streamed_amount(&stream, env.ledger().sequence()) - stream.claimed;
+        let now = env.ledger().sequence();
+        let amount = streamed_amount(&stream, now) - stream.claimed;
         if amount <= 0 {
+            if now >= stream.stop_ledger && stream.claimed == stream.deposit {
+                env.storage()
+                    .persistent()
+                    .remove(&DataKey::Stream(stream_id));
+                StreamClaimedEvent {
+                    stream_id,
+                    amount: 0,
+                    total_claimed: stream.claimed,
+                    closed: true,
+                }
+                .publish(&env);
+                extend_instance_ttl_default(&env);
+                return Ok(0);
+            }
             return Err(Error::NothingToWithdraw);
         }
 
@@ -373,7 +383,13 @@ impl StreamVault {
             store(&env, stream_id, &stream);
         }
 
-        token_client(&env)?.transfer(&env.current_contract_address(), merchant(&env), &amount);
+        if amount > 0 {
+            token_client(&env)?.transfer(
+                &env.current_contract_address(),
+                &merchant(&env)?,
+                &amount,
+            );
+        }
 
         StreamClaimedEvent {
             stream_id,
@@ -383,7 +399,7 @@ impl StreamVault {
         }
         .publish(&env);
 
-        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
+        extend_instance_ttl_default(&env);
         Ok(amount)
     }
 
@@ -402,6 +418,7 @@ impl StreamVault {
         }
         stream.paused_at = Some(now);
         store(&env, stream_id, &stream);
+        extend_instance_ttl_default(&env);
 
         StreamPausedEvent {
             stream_id,
@@ -437,6 +454,7 @@ impl StreamVault {
             .ok_or(Error::MathOverflow)?;
         stream.paused_at = None;
         store(&env, stream_id, &stream);
+        extend_instance_ttl_default(&env);
 
         StreamResumedEvent {
             stream_id,
@@ -467,7 +485,7 @@ impl StreamVault {
         let token = token_client(&env)?;
         let this = env.current_contract_address();
         if merchant_amount > 0 {
-            token.transfer(&this, merchant(&env), &merchant_amount);
+            token.transfer(&this, &merchant(&env)?, &merchant_amount);
         }
         if buyer_amount > 0 {
             token.transfer(&this, &stream.buyer, &buyer_amount);
@@ -480,13 +498,30 @@ impl StreamVault {
         }
         .publish(&env);
 
-        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
+        extend_instance_ttl_default(&env);
         Ok((merchant_amount, buyer_amount))
     }
 
     /// The open stream `stream_id`, or `None` once it is closed or cancelled.
     pub fn get_stream(env: Env, stream_id: u64) -> Option<DisbursementStream> {
         env.storage().persistent().get(&DataKey::Stream(stream_id))
+    }
+
+    pub fn extend_stream_ttl(env: Env, stream_id: u64) -> Result<(), Error> {
+        let stream = load(&env, stream_id)?;
+        store(&env, stream_id, &stream);
+        Ok(())
+    }
+
+    /// Total number of streams ever created by this vault.
+    ///
+    /// Monotonic and never decremented, so callers can enumerate created stream
+    /// ids in `[0, get_stream_count())` without probing past the end.
+    pub fn get_stream_count(env: Env) -> u64 {
+        env.storage()
+            .instance()
+            .get(&DataKey::StreamCount)
+            .unwrap_or(0)
     }
 
     /// Amount the merchant could claim on `stream_id` at the current ledger.
@@ -501,15 +536,15 @@ impl StreamVault {
     /// The merchant bound at construction: the only address that ever
     /// receives this contract's payouts. Requires the contract to have been
     /// initialized, as the address is read from instance storage.
-    pub fn get_merchant(env: Env) -> Address {
+    pub fn get_merchant(env: Env) -> Result<Address, Error> {
         merchant(&env)
     }
 
     /// The token every stream on this instance is denominated in, bound at
     /// construction. Requires the contract to have been initialized, as the
     /// address is read from instance storage.
-    pub fn get_token(env: Env) -> Address {
-        token_client(&env).expect("initialized").address
+    pub fn get_token(env: Env) -> Result<Address, Error> {
+        Ok(token_client(&env)?.address)
     }
 }
 
@@ -519,6 +554,73 @@ mod test;
 #[cfg(test)]
 #[path = "token_client_missing_test.rs"]
 mod token_client_missing_test;
+
+#[cfg(test)]
+mod uninitialized_storage_tests {
+    use super::*;
+    use soroban_sdk::testutils::{Address as _, Ledger as _};
+    use soroban_sdk::{token::StellarAssetClient, Address, Env};
+
+    #[test]
+    fn get_merchant_and_get_token_before_initialization_return_not_initialized() {
+        let env = Env::default();
+        let merchant = Address::generate(&env);
+        let token = Address::generate(&env);
+        let contract_id = env.register(StreamVault, (merchant, token));
+        let client = StreamVaultClient::new(&env, &contract_id);
+
+        env.as_contract(&contract_id, || {
+            env.storage().instance().remove(&DataKey::Merchant);
+            env.storage().instance().remove(&DataKey::Token);
+        });
+
+        assert_eq!(client.try_get_merchant(), Err(Ok(Error::NotInitialized)));
+        assert_eq!(client.try_get_token(), Err(Ok(Error::NotInitialized)));
+    }
+
+    #[test]
+    fn claim_and_cancel_without_merchant_returns_not_initialized() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let merchant_addr = Address::generate(&env);
+        let token_admin = Address::generate(&env);
+        let token_contract = env.register_stellar_asset_contract_v2(token_admin);
+        let token = token_contract.address();
+        let buyer = Address::generate(&env);
+
+        StellarAssetClient::new(&env, &token).mint(&buyer, &1_000_000);
+
+        let contract_id = env.register(StreamVault, (merchant_addr, token));
+        let client = StreamVaultClient::new(&env, &contract_id);
+
+        let start = env.ledger().sequence();
+        let stop = start + 100;
+        let rate = 10i128;
+        let deposit = 1_000i128;
+
+        let stream_id = client.create_stream(&buyer, &start, &stop, &rate, &deposit);
+
+        // Advance ledger so some amount has streamed
+        env.ledger().set_sequence_number(start + 10);
+
+        // Remove merchant from instance storage
+        env.as_contract(&contract_id, || {
+            env.storage().instance().remove(&DataKey::Merchant);
+        });
+
+        // try_claim_stream must return typed Error::NotInitialized rather than host panic
+        assert_eq!(
+            client.try_claim_stream(&stream_id),
+            Err(Ok(Error::NotInitialized))
+        );
+
+        // try_cancel_stream must return typed Error::NotInitialized rather than host panic
+        assert_eq!(
+            client.try_cancel_stream(&stream_id),
+            Err(Ok(Error::NotInitialized))
+        );
+    }
+}
 
 // Tier A soroban-budget-assert gates. Compiled only when the `budget-assert`
 // feature is enabled (the budget CI job), so the normal test/clippy runs stay

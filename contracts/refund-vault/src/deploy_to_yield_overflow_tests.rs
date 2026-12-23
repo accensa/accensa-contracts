@@ -15,6 +15,7 @@
 use soroban_sdk::{testutils::Address as _, token::StellarAssetClient, Address, Env};
 
 use crate::test_helpers::vault_init;
+use crate::yield_tests::{MockYieldStrategy, MockYieldStrategyClient};
 use crate::{DataKey, Error, RefundVault, RefundVaultClient};
 
 const DEPOSIT: i128 = 10;
@@ -33,9 +34,9 @@ fn setup() -> (Env, RefundVaultClient<'static>, Address) {
     vault.deposit(&merchant, &DEPOSIT, &None);
 
     // Approved and active so both checks before the arithmetic pass. The
-    // address is never invoked: every failing path below returns before the
-    // deposit call.
-    let strategy = Address::generate(&env);
+    // interface probe needs a real strategy contract.
+    let strategy = env.register(MockYieldStrategy, ());
+    MockYieldStrategyClient::new(&env, &strategy).initialize(&token, &vault_id);
     vault.approve_yield_strategy(&strategy);
     vault.set_yield_strategy(&strategy);
 

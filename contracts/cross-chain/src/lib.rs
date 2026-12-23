@@ -54,12 +54,16 @@ pub struct CrossChainBridge;
 impl CrossChainBridge {
     /// Initialize the cross-chain bridge with admin, wrapped token address,
     /// and destination EVM chain ID.
+    ///
+    /// Requires `admin`'s authorization: the first caller is no longer trusted
+    /// by default to claim the admin role on an uninitialized deployment.
     pub fn initialize(
         env: Env,
         admin: Address,
         token: Address,
         destination_chain_id: u32,
     ) -> Result<(), Error> {
+        admin.require_auth();
         if env.storage().instance().has(&DataKey::Admin) {
             return Err(Error::AlreadyInitialized);
         }
@@ -223,7 +227,7 @@ impl CrossChainBridge {
             .storage()
             .instance()
             .get(&DataKey::NextSequence)
-            .unwrap_or(1);
+            .ok_or(Error::NotInitialized)?;
 
         outbound::execute_withdrawal_to_evm(
             &env,
@@ -295,12 +299,14 @@ impl CrossChainBridge {
             .ok_or(Error::NotInitialized)
     }
 
-    /// Returns the sequence number that will be assigned to the next outbound bridge transfer.
-    pub fn get_next_sequence(env: Env) -> u64 {
+    /// Returns the sequence number that will be assigned to the next outbound
+    /// bridge transfer, or `Error::NotInitialized` if the bridge has not been
+    /// initialized.
+    pub fn get_next_sequence(env: Env) -> Result<u64, Error> {
         env.storage()
             .instance()
             .get(&DataKey::NextSequence)
-            .unwrap_or(1)
+            .ok_or(Error::NotInitialized)
     }
 
     /// Returns the bridge admin address, or `Error::NotInitialized` if unset.

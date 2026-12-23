@@ -31,9 +31,6 @@
 //! their own vote, so this module reuses the "hash plus unlock ledger" shape,
 //! not the code, and adds no dependency on another contract crate.
 //!
-//! The delay is **not** copied from there: that crate's
-//! `DEFAULT_TIMELOCK_DELAY` of `345_600` is documented as 48 hours, but at
-//! about five seconds per ledger it is 20 days. 48 hours is `34_560` ledgers.
 
 use soroban_sdk::{contractevent, contractimpl, contracttype, xdr::ToXdr, BytesN, Env};
 
@@ -157,7 +154,7 @@ pub(crate) fn require_matured(
     }
     let queued = load_queued(env, proposal_id).ok_or(Error::TimelockRequired)?;
     if queued.call_hash != call_hash(env, proposal) {
-        return Err(Error::TimelockRequired);
+        return Err(Error::TimelockCallMismatch);
     }
     if env.ledger().sequence() < queued.execution_ledger {
         return Err(Error::TimelockNotExpired);
@@ -176,8 +173,15 @@ impl Governance {
     /// `set_treasury_token`: the host satisfies it only when this contract is
     /// the direct caller, so the timelock is meant to be enabled by an
     /// approved proposal and not by an outside account.
+    ///
+    /// # Errors
+    /// - [`Error::AlreadyExecuted`] if the timelock is already on. The state
+    ///   stays enabled and no second [`TimelockEnabled`] event is published.
     pub fn enable_timelock(env: Env) -> Result<(), Error> {
         env.current_contract_address().require_auth();
+        if is_enabled(&env) {
+            return Err(Error::AlreadyExecuted);
+        }
         env.storage().instance().set(&TimelockKey::Enabled, &true);
         TimelockEnabled {}.publish(&env);
         Ok(())
@@ -257,6 +261,7 @@ impl Governance {
     ///
     /// # Errors
     /// - [`Error::TimelockRequired`] if the proposal is not queued.
+    /// - [`Error::TimelockCallMismatch`] if the proposal's call no longer matches its queue entry.
     /// - [`Error::TimelockNotExpired`] before the unlock ledger.
     /// - Anything [`Governance::execute`] returns.
     pub fn execute_queued_transaction(env: Env, proposal_id: u64) -> Result<(), Error> {
@@ -331,7 +336,7 @@ mod tests {
         let m2 = Address::generate(&env);
         let m3 = Address::generate(&env);
         let members = Vec::from_array(&env, [m1.clone(), m2.clone(), m3.clone()]);
-        let deposits = Vec::from_array(&env, [1u64, 1u64, 4u64]);
+        let deposits = Vec::from_array(&env, [1i128, 1i128, 4i128]);
         let gov_id = env.register(Governance, (members, deposits, 6000u32, 100u32));
         let gov = GovernanceClient::new(&env, &gov_id);
 
@@ -585,5 +590,64 @@ mod tests {
         h.gov.queue_transaction(&h.m1, &id);
         let events = h.env.events().all().filter_by_contract(&h.gov.address);
         assert_eq!(events.events().len(), 1);
+    }
+
+    #[test]
+    fn enabling_the_timelock_a_second_time_returns_error_and_publishes_no_second_event() {
+        use soroban_sdk::testutils::Events as _;
+        let h = setup();
+
+        // First enable publishes exactly one TimelockEnabled event.
+        h.gov.enable_timelock();
+        let first = h.env.events().all().filter_by_contract(&h.gov.address);
+        assert_eq!(first.events().len(), 1, "first enable publishes one event");
+        assert!(h.gov.is_timelock_enabled());
+
+        // A second enable fails and leaves the event log unchanged.
+        assert_eq!(h.gov.try_enable_timelock(), Err(Ok(Error::AlreadyExecuted)));
+        let after = h.env.events().all().filter_by_contract(&h.gov.address);
+        assert!(
+            after.events().is_empty(),
+            "second enable must not publish another event"
+        );
+        assert!(h.gov.is_timelock_enabled());
+    }
+
+    #[test]
+    fn changed_proposal_args_return_timelock_call_mismatch_distinct_from_unqueued() {
+        let h = setup();
+        h.gov.enable_timelock();
+
+        // Missing queue entry reports TimelockRequired.
+        let id = approved_proposal(&h, 7);
+        assert_eq!(h.gov.try_execute(&id), Err(Ok(Error::TimelockRequired)));
+        assert_eq!(
+            h.gov.try_execute_queued_transaction(&id),
+            Err(Ok(Error::TimelockRequired))
+        );
+
+        // Queue once; a second queue attempt is still refused with AlreadyQueued.
+        let unlock = h.gov.queue_transaction(&h.m1, &id);
+        assert_eq!(
+            h.gov.try_queue_transaction(&h.m2, &id),
+            Err(Ok(Error::AlreadyQueued))
+        );
+
+        // Mutate the stored proposal's args so its call hash diverges from the queued entry.
+        h.env.as_contract(&h.gov.address, || {
+            let key = DataKey::Proposal(id);
+            let mut proposal: Proposal = h.env.storage().persistent().get(&key).unwrap();
+            proposal.args = set_value_args(&h.env, 999);
+            h.env.storage().persistent().set(&key, &proposal);
+        });
+
+        advance_to(&h, unlock);
+        assert_eq!(h.gov.try_execute(&id), Err(Ok(Error::TimelockCallMismatch)));
+        assert_eq!(
+            h.gov.try_execute_queued_transaction(&id),
+            Err(Ok(Error::TimelockCallMismatch))
+        );
+        assert_eq!(TargetClient::new(&h.env, &h.target).get_value(), 0);
+        assert!(h.gov.get_queued_transaction(&id).is_some());
     }
 }

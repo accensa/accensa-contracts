@@ -9,7 +9,7 @@ pub mod zk_verifier;
 use accensa_common::Error;
 use soroban_sdk::{
     contract, contractclient, contractevent, contractimpl, contractmeta, contracttype, Address,
-    BytesN, Env, InvokeError, Vec,
+    BytesN, ContractExecutable, Env, InvokeError, String, Vec,
 };
 pub use zk_verifier::{VerifyingKey, ZkProof};
 
@@ -53,9 +53,6 @@ pub enum DataKey {
     /// The installed `ReceiptShard` wasm hash, set at `initialize` and used by
     /// the router to deploy every subsequent storage shard.
     ShardWasmHash,
-    /// Admin-configured minimum interval, in seconds, between anchors.
-    /// `0` (the default) disables the check.
-    MinAnchorInterval,
     /// Maps a storage-shard index (`(batch_id-1) % SHARD_CAPACITY`, computed
     /// within a logical `shard_id`'s own stream) to the deployed storage
     /// shard's contract address. Keyed by `(logical shard_id, storage index)`
@@ -66,6 +63,10 @@ pub enum DataKey {
     /// Append-only incremental Merkle tree state (issue #424): leaf count,
     /// current root and packed frontier. See [`incremental_merkle`].
     IncrementalTree,
+    /// Admin-configured token asset in which every `ReceiptShard` this router
+    /// deploys pays pruning bounties (issue #998). Absent means the router
+    /// refuses to deploy a shard until an admin calls `set_bounty_asset`.
+    BountyAsset,
 }
 
 /// Admin-configurable token-bucket rate limit applied to `anchor_batch`.
@@ -126,7 +127,18 @@ pub trait ShardInterface {
         count: u32,
         period_start: u64,
         period_end: u64,
-    );
+    ) -> Result<(), Error>;
+    /// Conflict-aware variant used by [`ReceiptAnchor::anchor_batch_internal`]
+    /// (issue #995). Unlike the legacy entry it reports a duplicate-root
+    /// conflict instead of overwriting the stored record.
+    fn anchor_batch_checked(
+        env: Env,
+        batch_id: u64,
+        root: BytesN<32>,
+        count: u32,
+        period_start: u64,
+        period_end: u64,
+    ) -> Result<(), Error>;
     fn get_batch(env: Env, batch_id: u64) -> Result<BatchRecord, Error>;
     fn verify_receipt(
         env: Env,
@@ -282,6 +294,21 @@ pub struct AnchorIntervalUpdatedEvent {
     #[topic]
     pub previous_interval: u32,
     pub new_interval: u32,
+    pub ledger: u32,
+}
+
+/// Emitted when the merchant reconfigures the token asset shards use to pay
+/// pruning bounties via [`ReceiptAnchor::set_bounty_asset`] (issue #998).
+///
+/// Topics: `("bounty_asset_updated_event", previous_asset)` — the asset in
+/// force *before* the change (`None` on the first configuration); the data map
+/// carries the new asset and the ledger that executed the change.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BountyAssetUpdatedEvent {
+    #[topic]
+    pub previous_asset: Option<Address>,
+    pub new_asset: Address,
     pub ledger: u32,
 }
 
@@ -490,13 +517,13 @@ impl ReceiptAnchor {
         let shard_addr = Self::get_or_create_shard(env, shard_id, shard_index)?;
 
         let anchored_ledger = env.ledger().sequence();
-        ShardClient::new(env, &shard_addr).anchor_batch(
+        Self::unwrap_shard_result(ShardClient::new(env, &shard_addr).try_anchor_batch_checked(
             &batch_id,
             &root,
             &count,
             &period_start,
             &period_end,
-        );
+        ))?;
 
         env.storage()
             .instance()
@@ -553,19 +580,29 @@ impl ReceiptAnchor {
     }
 
     /// Append `root` to this shard's ring buffer, evicting the oldest when full.
+    ///
+    /// The buffer is one persistent entry per `shard_id`, not part of the
+    /// router's instance entry: a full 100-root history is ~3.2 KB, so keeping
+    /// it in instance storage would grow the single ledger entry that every
+    /// call to this contract loads and archives, and would grow it again for
+    /// every logical shard. The write extends that entry's TTL with the same
+    /// constants the rate-limit bucket uses, so an actively-anchoring shard
+    /// never has its root history archived mid-stream.
     fn push_shard_root(env: &Env, shard_id: u64, root: &BytesN<32>) {
+        let key = DataKey::ShardRootBuffer(shard_id);
         let mut buffer: Vec<BytesN<32>> = env
             .storage()
-            .instance()
-            .get(&DataKey::ShardRootBuffer(shard_id))
+            .persistent()
+            .get(&key)
             .unwrap_or_else(|| Vec::new(env));
         if buffer.len() >= ROOT_BUFFER_SIZE {
             buffer.remove(0);
         }
         buffer.push_back(root.clone());
+        env.storage().persistent().set(&key, &buffer);
         env.storage()
-            .instance()
-            .set(&DataKey::ShardRootBuffer(shard_id), &buffer);
+            .persistent()
+            .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND);
     }
 
     /// Verifies a Groth16 zero-knowledge proof against public inputs and a verifying key.
@@ -584,7 +621,7 @@ impl ReceiptAnchor {
         Self::unwrap_shard_result(ShardClient::new(&env, &shard_addr).try_get_batch(&batch_id))
     }
 
-    /// Verifies `leaf` against the root anchored at `batch_id` in `shard_id`'s stream, delegating the Merkle check to that batch's storage shard; read-only. Returns `Ok(true)`/`Ok(false)` for a well-formed proof, `Error::BatchNotFound` when `batch_id` is `0` or its storage shard was never deployed, `Error::ProofTooLong` when the shard rejects an oversize proof, and `Error::ShardCallFailed` for an unexpected shard answer.
+    /// Verifies `leaf` against the root anchored at `batch_id` in `shard_id`'s stream, delegating the Merkle check to that batch's storage shard; read-only. Returns `Ok(true)`/`Ok(false)` for a well-formed proof, `Error::ProofTooLong` when `proof` exceeds [`MAX_PROOF_LEN`] (checked before the batch lookup), `Error::BatchNotFound` when `batch_id` is `0` or its storage shard was never deployed, and `Error::ShardCallFailed` for an unexpected shard answer.
     pub fn verify_receipt(
         env: Env,
         shard_id: u64,
@@ -592,6 +629,9 @@ impl ReceiptAnchor {
         leaf: BytesN<32>,
         proof: Vec<BytesN<32>>,
     ) -> Result<bool, Error> {
+        if proof.len() > MAX_PROOF_LEN {
+            return Err(Error::ProofTooLong);
+        }
         let shard_addr = Self::shard_for_batch(&env, shard_id, batch_id)?;
         Self::unwrap_shard_result(
             ShardClient::new(&env, &shard_addr).try_verify_receipt(&batch_id, &leaf, &proof),
@@ -638,7 +678,7 @@ impl ReceiptAnchor {
         // root is unknown.
         let buffer: Vec<BytesN<32>> = env
             .storage()
-            .instance()
+            .persistent()
             .get(&DataKey::ShardRootBuffer(shard_id))
             .unwrap_or_else(|| Vec::new(&env));
 
@@ -660,7 +700,7 @@ impl ReceiptAnchor {
     /// (read-only).
     pub fn get_root_buffer(env: Env, shard_id: u64) -> Vec<BytesN<32>> {
         env.storage()
-            .instance()
+            .persistent()
             .get(&DataKey::ShardRootBuffer(shard_id))
             .unwrap_or_else(|| Vec::new(&env))
     }
@@ -692,6 +732,13 @@ impl ReceiptAnchor {
             .instance()
             .get(&DataKey::ShardIds)
             .unwrap_or_else(|| Vec::new(&env))
+    }
+
+    /// The package version this contract was built from, the same value
+    /// `contractmeta!` records. No auth: read-only, and callable before
+    /// initialization, so a deployment can be checked against its source.
+    pub fn get_version(env: Env) -> String {
+        String::from_str(&env, env!("CARGO_PKG_VERSION"))
     }
 
     /// Returns the number of batches anchored for `shard_id`. Returns `0` for
@@ -737,6 +784,11 @@ impl ReceiptAnchor {
             return Err(Error::InvalidRateLimitConfig);
         }
 
+        Self::write_rate_limit(&env, &config);
+        Ok(())
+    }
+
+    fn write_rate_limit(env: &Env, config: &RateLimitConfig) {
         // Capture the configuration in force before the overwrite so the event
         // can carry both sides of the change.
         let previous: RateLimitConfig = env
@@ -750,7 +802,7 @@ impl ReceiptAnchor {
 
         env.storage()
             .instance()
-            .set(&DataKey::RateLimitConfig, &config);
+            .set(&DataKey::RateLimitConfig, config);
 
         RateLimitUpdatedEvent {
             previous_burst_capacity: previous.burst_capacity,
@@ -759,14 +811,18 @@ impl ReceiptAnchor {
             new_refill_interval_secs: config.refill_interval_secs,
             ledger: env.ledger().sequence(),
         }
-        .publish(&env);
-
-        Ok(())
+        .publish(env);
     }
 
     /// Sets the minimum interval (in seconds) between consecutive anchors.
-    /// Must be ≤ `MAX_ANCHOR_INTERVAL` (86,400 / 24 h). Setting to 0 disables
-    /// rate-limiting entirely.
+    ///
+    /// The accepted range is `0..=MAX_ANCHOR_INTERVAL` (86,400 / 24 h), ceiling
+    /// inclusive; `0` disables rate-limiting entirely. An interval above the
+    /// ceiling is rejected with [`Error::InvalidAmount`], the code for a
+    /// rejected scalar argument. `Error::BatchTooLarge` belongs to
+    /// `anchor_batch`'s receipt-count limit and is never returned here. A
+    /// rejected call writes nothing and publishes no
+    /// [`AnchorIntervalUpdatedEvent`].
     pub fn set_min_anchor_interval(env: Env, interval: u32) -> Result<(), Error> {
         let merchant: Address = env
             .storage()
@@ -776,18 +832,16 @@ impl ReceiptAnchor {
         merchant.require_auth();
 
         if interval > MAX_ANCHOR_INTERVAL {
-            return Err(Error::BatchTooLarge);
+            return Err(Error::InvalidAmount);
         }
 
-        let previous: u32 = env
-            .storage()
-            .instance()
-            .get(&DataKey::MinAnchorInterval)
-            .unwrap_or(0);
-
-        env.storage()
-            .instance()
-            .set(&DataKey::MinAnchorInterval, &interval);
+        // Compatibility API: configure the same bucket that anchor_batch reads.
+        let previous = Self::get_min_anchor_interval(env.clone());
+        let config = RateLimitConfig {
+            burst_capacity: u32::from(interval != 0),
+            refill_interval_secs: interval,
+        };
+        Self::write_rate_limit(&env, &config);
 
         AnchorIntervalUpdatedEvent {
             previous_interval: previous,
@@ -799,12 +853,52 @@ impl ReceiptAnchor {
         Ok(())
     }
 
-    /// Returns the current minimum anchor interval in seconds (read-only).
+    /// Only a single-token bucket guarantees a minimum gap between anchors.
     pub fn get_min_anchor_interval(env: Env) -> u32 {
+        let config = Self::get_anchor_rate_limit(env);
+        if config.burst_capacity == 1 {
+            config.refill_interval_secs
+        } else {
+            0
+        }
+    }
+
+    /// Sets the token asset in which every shard this router deploys pays
+    /// pruning bounties (issue #998). Admin auth required.
+    ///
+    /// Calling it again overwrites the previous asset and emits
+    /// [`BountyAssetUpdatedEvent`]; shards already deployed keep the asset
+    /// they were constructed with, so a change only applies to shards this
+    /// router creates afterwards.
+    pub fn set_bounty_asset(env: Env, asset: Address) -> Result<(), Error> {
+        let merchant: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(Error::NotInitialized)?;
+        merchant.require_auth();
+
+        let previous: Option<Address> = env.storage().instance().get(&DataKey::BountyAsset);
+
+        env.storage().instance().set(&DataKey::BountyAsset, &asset);
+
+        BountyAssetUpdatedEvent {
+            previous_asset: previous,
+            new_asset: asset,
+            ledger: env.ledger().sequence(),
+        }
+        .publish(&env);
+
+        Ok(())
+    }
+
+    /// Returns the configured pruning-bounty asset (read-only), or
+    /// `NotInitialized` when no admin has set one yet.
+    pub fn get_bounty_asset(env: Env) -> Result<Address, Error> {
         env.storage()
             .instance()
-            .get(&DataKey::MinAnchorInterval)
-            .unwrap_or(0)
+            .get(&DataKey::BountyAsset)
+            .ok_or(Error::NotInitialized)
     }
 
     /// Append `leaf_hash` to the continuous-anchoring incremental Merkle tree
@@ -972,6 +1066,10 @@ impl ReceiptAnchor {
 
         Self::refill_bucket(&mut state, now, config);
         state.tokens = state.tokens.saturating_sub(1);
+        // A token carried over from a larger burst may predate this anchor.
+        if config.burst_capacity == 1 {
+            state.last_refill = now;
+        }
         env.storage().persistent().set(key, &state);
         env.storage()
             .persistent()
@@ -984,6 +1082,8 @@ impl ReceiptAnchor {
     /// least one token was actually earned, so sub-interval time is never
     /// discarded while the bucket is still empty.
     fn refill_bucket(state: &mut BucketState, now: u64, config: &RateLimitConfig) {
+        // A smaller burst takes effect even before the next refill.
+        state.tokens = state.tokens.min(config.burst_capacity);
         let elapsed = now.saturating_sub(state.last_refill);
         if elapsed >= config.refill_interval_secs as u64 {
             let refilled = elapsed / config.refill_interval_secs as u64;
@@ -1165,6 +1265,15 @@ impl ReceiptAnchor {
             .get(&DataKey::ShardWasmHash)
             .ok_or(Error::NotInitialized)?;
 
+        // Every shard pays pruning bounties only in this asset (issue #998).
+        // Refuse to deploy one the router cannot arm with an asset, rather
+        // than creating a shard whose bounty claims would all fail closed.
+        let bounty_asset: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::BountyAsset)
+            .ok_or(Error::NotInitialized)?;
+
         let start_batch_id = shard_index * SHARD_CAPACITY + 1;
         let end_batch_id = start_batch_id + SHARD_CAPACITY;
 
@@ -1172,9 +1281,14 @@ impl ReceiptAnchor {
         // storage index (low 8 bytes), so (shard_id, index) always resolves to
         // the same address and distinct pairs never collide.
         let salt = Self::shard_salt(env, shard_id, shard_index);
-        let shard_addr = env.deployer().with_current_contract(salt).deploy_v2(
-            wasm_hash,
-            (env.current_contract_address(), start_batch_id, end_batch_id),
+        let shard_addr = env.deployer().with_current_contract(salt).deploy_contract(
+            ContractExecutable::Wasm(wasm_hash),
+            (
+                env.current_contract_address(),
+                start_batch_id,
+                end_batch_id,
+                bounty_asset,
+            ),
         );
 
         env.storage().instance().set(&key, &shard_addr);
@@ -1241,6 +1355,8 @@ impl ReceiptAnchor {
     }
 }
 
+#[cfg(test)]
+mod event_specs;
 #[cfg(test)]
 mod fuzz_test;
 #[cfg(test)]

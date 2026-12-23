@@ -10,6 +10,13 @@ on:
     # the single most expensive trigger in the repo.
     types: [ opened, synchronize, reopened ]
 
+# Workflow-level concurrency (issue #1048): a newer push to the same branch
+# supersedes the in-flight run so redundant WASM builds and test runs do not
+# keep burning runners. Main pushes are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 # One job. `main` has no required status checks (protection exists but
 # `required_status_checks` is empty), so today a PR carries nine lines and the
 # merge can proceed with any of them red. What this file does NOT change:
@@ -25,12 +32,17 @@ jobs:
       # Pinned tool versions (Tollcraft). Bump these deliberately when the
       # upstream tools release and you have re-measured the baselines.
       SOROBAN_COST_LINTER_TAG: v0.1.1
+      # The commit v0.1.1 points to. Installing by commit means a moved tag
+      # cannot change what runs here.
+      SOROBAN_COST_LINTER_REV: c1c239cdcf5e7bd88378d0e32f2781bfa4d05da4
       SOROBAN_COST_LINTER_NIGHTLY: nightly-2026-04-16
       DYLINT_VERSION: 6.0.1
       # soroban-budget-assert is distributed from git (not crates.io). Pin to
       # the released tag: upstream `main` is not guaranteed to compile (it can
       # carry in-progress work, e.g. #592 broke cargo-budget-report's main.rs).
       SOROBAN_BUDGET_ASSERT_REF: v0.1.0
+      # The commit v0.1.0 points to, for the same reason.
+      SOROBAN_BUDGET_ASSERT_REV: 9daf663fa20938859025a3721ed272dccec81778
       # Funded testnet identity for the Tier B network-simulated report. Both
       # Tier B steps are merge-only, so no PR run needs this. Fork PRs never
       # receive secrets anyway; the explicit scoping is for PRs opened from a
@@ -40,8 +52,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           components: rustfmt, clippy
           targets: wasm32v1-none
 
@@ -49,7 +62,7 @@ jobs:
         # One key for one job. The old file had four near-identical keys
         # (cargo-clippy-, cargo-test-, cargo-bench-, cargo-budget-,
         # cargo-wasm-), so each job warmed its own copy of the same build.
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
@@ -60,14 +73,42 @@ jobs:
       - name: fmt
         run: cargo fmt --all -- --check
 
+      - name: Install Stellar CLI
+        # soroban-sdk 29's build script refuses a wasm build that is not driven
+        # by stellar-cli (it must shake the contract spec), so the contract
+        # build below goes through `stellar contract build`. Pinned prebuilt
+        # release with a checksum: a source `cargo install` costs minutes on
+        # every PR. 28.1.0 is the release that matches soroban-sdk 29.
+        env:
+          STELLAR_CLI_VERSION: 28.1.0
+          STELLAR_CLI_SHA256: c1680deee94301d33ada7a17f98411e642a4248c727afbd2e43050d345746462
+        run: |
+          set -euo pipefail
+          archive="stellar-cli-${STELLAR_CLI_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          curl --proto '=https' --tlsv1.2 -fsSL \
+            "https://github.com/stellar/stellar-cli/releases/download/v${STELLAR_CLI_VERSION}/${archive}" \
+            -o "${RUNNER_TEMP}/${archive}"
+          echo "${STELLAR_CLI_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum --check -
+          tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}"
+          install -m 0755 "${RUNNER_TEMP}/stellar" /usr/local/bin/stellar
+          stellar --version
+
       - name: Build every contract to WASM
         # One build serves clippy, the test suite, the Tier A budget macros and
-        # the size gate. Exclude `testutils`: it is a std crate (no `#![no_std]`)
-        # and its soroban-sdk `testutils` feature is not supported on wasm, so it
-        # cannot compile for wasm32v1-none. `--all-targets` lints and the
-        # contractimport!-using tests pull in receipt-shard, receipt-anchor and
-        # refund-vault, all inside this set.
-        run: cargo build --locked --workspace --exclude testutils --target wasm32v1-none --release
+        # the size gate. `stellar contract build` is invoked per contract
+        # manifest because, at the workspace root, it builds only the five
+        # `default-members` — the deployable set is every crate with
+        # `crate-type = ["cdylib"]`, which excludes the rlib-only `common` and
+        # `cross-chain` and the std `testutils` crate whose `testutils` feature
+        # is not supported on wasm. `--optimize=false`: the pinned wasm-opt in
+        # `scripts/optimize_wasm.sh` stays the one optimizer, so the size gate
+        # measures the same bytes it always did.
+        run: |
+          set -euo pipefail
+          for manifest in contracts/*/Cargo.toml; do
+            grep -q '"cdylib"' "$manifest" || continue
+            stellar contract build --locked --optimize=false --manifest-path "$manifest"
+          done
 
       - name: Optimize wasms
         # `deploy.sh` builds with `stellar contract build`, which optimizes the
@@ -78,6 +119,11 @@ jobs:
         # at 131072 B.
         run: bash scripts/optimize_wasm.sh
 
+      - name: Deploy script arguments match the contracts
+        # Offline: runs deploy.sh against a stand-in `stellar` and compares each
+        # deploy and invoke with the specs in the wasm built above.
+        run: bash scripts/check_deploy_args.sh
+
       - name: clippy
         run: cargo clippy --locked --all-targets -- -D warnings
 
@@ -85,19 +131,6 @@ jobs:
         # Includes `testutils`, which the `benchmark-budgets` job used to run
         # again on its own under the `release-with-logs` profile.
         run: cargo test --locked --workspace
-
-      - name: Install stellar-cli for WASM budget inspection
-        # Merges only. This is a multi-minute source build, and its only
-        # consumer is the informational `soroban contract inspect --wasm` block
-        # in the budget script below (that block runs `|| true` per contract, so
-        # it cannot fail a run either way). The size gate does not need it.
-        if: github.event_name != 'pull_request'
-        run: |
-          if command -v stellar &>/dev/null; then
-            echo "stellar-cli already installed"
-          else
-            cargo install --locked stellar-cli 2>/dev/null || echo "stellar-cli install skipped"
-          fi
 
       - name: WASM size budget
         # The binding gate is this script, not the inline loops that used to run
@@ -117,6 +150,11 @@ jobs:
         # macro tests. These read the prebuilt WASM via `register_contract_wasm`
         # and fail the PR if any scaling op exceeds its committed threshold.
         run: cargo test -p receipt-anchor -p refund-vault -p state-channel -p upto-authorization --features budget-assert
+
+      - name: Budget manifest parity
+        # Fails when a budget.toml [functions.*] block has no matching
+        # measurement test, or when a new measurement test lacks a ceiling.
+        run: python3 scripts/check_budget_manifest.py
 
       - id: vector-parity-local
         name: Vector parity, local half
@@ -185,7 +223,7 @@ jobs:
           cargo install cargo-dylint dylint-link --version "$DYLINT_VERSION" --locked
           cargo +"$SOROBAN_COST_LINTER_NIGHTLY" install \
             --git https://github.com/Tollcraft/soroban-cost-linter.git \
-            --tag "$SOROBAN_COST_LINTER_TAG" --locked cargo-cost-lint
+            --rev "$SOROBAN_COST_LINTER_REV" --locked cargo-cost-lint
       - name: Run soroban-cost-linter
         # Surfaces every finding in the job log. The step fails only on
         # deny-level (error) findings; warn-level findings are reported so the
@@ -203,7 +241,7 @@ jobs:
         if: github.event_name != 'pull_request'
         run: |
           cargo install --git https://github.com/Tollcraft/soroban-budget-assert.git \
-            --tag "$SOROBAN_BUDGET_ASSERT_REF" --locked cargo-budget-report
+            --rev "$SOROBAN_BUDGET_ASSERT_REV" --locked cargo-budget-report
       - name: Run cargo budget-report (Tier B)
         # Requires a funded testnet identity; only runs in post-merge runs
         # where STELLAR_TESTNET_SECRET is set. Enabled in PR #244, this step runs
@@ -229,7 +267,7 @@ jobs:
         if: ${{ always() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.vector-parity-local.outcome == 'success' && steps.vector-parity-hash.outcome == 'success' }}
         # When this repo's vectors change, tell accensa-app's parity job to run
         # so a stale SDK copy is caught promptly rather than only on its schedule.
-        uses: peter-evans/repository-dispatch@v4
+        uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4
         continue-on-error: true
         with:
           token: ${{ secrets.ACCENSA_APP_PAT }}

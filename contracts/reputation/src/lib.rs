@@ -22,6 +22,33 @@
 //!   calculators can gate on credential class, badge tier or credit score
 //!   without paying for auth.
 //!
+//! # Error codes
+//!
+//! Three enums share this contract, and a client only sees the raw `u32`, so
+//! the numbering is one table: a code means the same thing wherever it
+//! appears, and no two meanings share a code.
+//!
+//! | Code | Name                    | Enum                 |
+//! |-----:|-------------------------|----------------------|
+//! |    1 | `AlreadyInitialized`    | `badges::Error`      |
+//! |    2 | `NotInitialized`        | all three            |
+//! |    3 | `Unauthorized`          | `badges::Error`, [`CreditError`] |
+//! |    4 | `DisputeAlreadyRecorded`| `badges::Error`      |
+//! |    5 | `InaccurateOutcome`     | `badges::Error`      |
+//! |    6 | `BadgeNotFound`         | `badges::Error`      |
+//! |    7 | `AlreadyIssued`         | [`SbtError`]         |
+//! |    8 | `SbtNotFound`           | [`SbtError`]         |
+//! |    9 | `InvalidClass`          | [`SbtError`]         |
+//! |   10 | `AlreadySlashed`        | [`SbtError`]         |
+//! |   11 | `Revoked`               | [`SbtError`]         |
+//! |   12 | `SbtNonTransferable`    | [`SbtError`]         |
+//! |   13 | `SbtApprovalDisabled`   | [`SbtError`]         |
+//! |   14 | `InvalidConfig`         | [`CreditError`]      |
+//! |   15 | `EscrowAlreadyRecorded` | [`CreditError`]      |
+//!
+//! `InvalidConfig` and `EscrowAlreadyRecorded` moved from 7 and 8 to 14 and
+//! 15 (issue #1145); new variants must take the next free code.
+//!
 //! # MVP cuts
 //!
 //! Deliberately out of scope: token metadata URIs, per-dispute inaccuracy
@@ -41,6 +68,8 @@ mod credit_score_decay_overflow_test;
 mod credit_score_fraud_overflow_test;
 #[cfg(test)]
 mod credit_score_test;
+#[cfg(test)]
+mod error_codes_test;
 mod sbt;
 #[cfg(test)]
 mod sbt_test;
@@ -82,6 +111,11 @@ contractmeta!(
 /// Error variants added for buyer credit scoring (issue #452). The badge
 /// variants live in [`badges::Error`]; keeping the additions separate keeps
 /// the #451 discriminants stable.
+///
+/// `InvalidConfig` and `EscrowAlreadyRecorded` were originally 7 and 8, which
+/// collided with the SBT codes `AlreadyIssued` and `SbtNotFound`, so a client
+/// could not tell them apart from the raw code. They now use 14 and 15; see
+/// the "Error codes" table in the crate docs.
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 #[repr(u32)]
@@ -92,9 +126,9 @@ pub enum CreditError {
     Unauthorized = 3,
     /// A re-tuned tier cut-off is out of range or ordered wrong
     /// (`zero_fee_tier` must be ≥ `gold_tier`, both ≤ [`MAX_SCORE`]).
-    InvalidConfig = 7,
+    InvalidConfig = 14,
     /// The escrow id has already been recorded (replay protection).
-    EscrowAlreadyRecorded = 8,
+    EscrowAlreadyRecorded = 15,
 }
 
 /// Error variants for merchant soulbound tokens (issue #450). The badge
@@ -188,14 +222,16 @@ impl Reputation {
             Some(b) => b,
             None => {
                 // Mint: one badge per arbitrator, token ids monotonic.
+                // Ids start at 1; 0 stays free to mean "no token".
                 let token_id: u64 = env
                     .storage()
                     .instance()
                     .get(&BadgeDataKey::BadgeCount)
-                    .unwrap_or(0);
+                    .unwrap_or(0)
+                    + 1;
                 env.storage()
                     .instance()
-                    .set(&BadgeDataKey::BadgeCount, &(token_id + 1));
+                    .set(&BadgeDataKey::BadgeCount, &token_id);
 
                 let tier = BadgeTier::for_accurate(1).unwrap_or(BadgeTier::Bronze);
                 let badge = Badge {
@@ -259,6 +295,8 @@ impl Reputation {
     }
 
     /// Returns the badge held by `arbitrator`, if any. Read-only.
+    ///
+    /// Token ids start at 1, so a client may store 0 to mean "no badge".
     pub fn get_badge(env: Env, arbitrator: Address) -> Option<Badge> {
         badges::get_badge_impl(&env, &arbitrator)
     }
@@ -347,9 +385,11 @@ impl Reputation {
 
         credit_score::store(&env, &buyer, &record);
         env.storage().persistent().set(&escrow_key, &buyer);
-        env.storage()
-            .persistent()
-            .extend_ttl(&escrow_key, 100, 518_400);
+        env.storage().persistent().extend_ttl(
+            &escrow_key,
+            accensa_common::storage::DEFAULT_TTL_LOW_WATER,
+            accensa_common::storage::DEFAULT_TTL_BUMP,
+        );
 
         CreditUpdatedEvent {
             buyer: buyer.clone(),
@@ -496,14 +536,16 @@ impl Reputation {
             return Err(SbtError::AlreadyIssued);
         }
 
+        // Ids start at 1; 0 stays free to mean "no token".
         let token_id: u64 = env
             .storage()
             .instance()
             .get(&SbtDataKey::SbtCount)
-            .unwrap_or(0);
+            .unwrap_or(0)
+            + 1;
         env.storage()
             .instance()
-            .set(&SbtDataKey::SbtCount, &(token_id + 1));
+            .set(&SbtDataKey::SbtCount, &token_id);
 
         let credential = SoulboundToken {
             token_id,
@@ -606,6 +648,8 @@ impl Reputation {
 
     /// Returns the soulbound credential held by `merchant`, if any.
     /// Read-only.
+    ///
+    /// Token ids start at 1, so a client may store 0 to mean "no credential".
     pub fn get_sbt(env: Env, merchant: Address) -> Option<SoulboundToken> {
         sbt::get_sbt_impl(&env, &merchant)
     }

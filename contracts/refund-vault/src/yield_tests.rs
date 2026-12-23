@@ -817,8 +817,11 @@ fn test_zero_reserve_full_deploy() {
 
 #[test]
 fn test_full_reserve_cannot_deploy() {
-    let (_env, vault_client, merchant, _token, _strategy, _tc) =
-        setup_with_strategy(10_000, 10_000);
+    // Issue #965 made `reserve + max > 10_000` an invalid pair, so the old
+    // `(10_000, 10_000)` fixture is now rejected by its own second setter. The
+    // reserve alone is what this test exercises, so the ceiling drops to 0 —
+    // the reserve check runs first and still reports `InsufficientReserve`.
+    let (_env, vault_client, merchant, _token, _strategy, _tc) = setup_with_strategy(10_000, 0);
 
     vault_client.deposit(&merchant, &5_000_000, &None);
 
@@ -1026,11 +1029,12 @@ fn test_yield_info_survives_refund() {
 fn test_strategy_approval_event_distinguishes_approve_from_revoke() {
     use soroban_sdk::{testutils::Events, Event};
 
-    let (env, vault_client, _merchant, _token, _strategy, _tc) = setup_with_strategy(2000, 8000);
+    let (env, vault_client, _merchant, token, _strategy, _tc) = setup_with_strategy(2000, 8000);
     let contract = vault_client.address.clone();
-    // A second, non-active strategy so revoking it can never hit the
-    // `StrategyHasPrincipal` guard.
-    let other = Address::generate(&env);
+    // A second, non-active, interface-compatible strategy so revoking it can
+    // never hit the `StrategyHasPrincipal` guard.
+    let other = env.register(MockYieldStrategy, ());
+    MockYieldStrategyClient::new(&env, &other).initialize(&token, &vault_client.address);
 
     vault_client.approve_yield_strategy(&other);
 

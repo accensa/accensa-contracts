@@ -39,4 +39,13 @@ pub enum Error {
     /// An approval aged past the stale-signature TTL (14 days) and no longer
     /// counts toward the threshold; re-collect the approvals (issue #449).
     StaleSignature = 14,
+    ZeroThreshold = 15,
+    DuplicateSignerAddition = 16,
+    SignerAddRemoveConflict = 17,
+    ZeroSignerAddress = 18,
+    /// The timelock period has already elapsed, so the queued transaction
+    /// can no longer be cancelled.
+    TimelockExpired = 19,
+    /// The queue entry has enough approvals to execute and cannot be pruned.
+    QueueNotPrunable = 20,
 }

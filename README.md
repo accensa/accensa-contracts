@@ -38,7 +38,7 @@ and disputes.
 
 ## The Solution
 
-Accensa bridges x402 to Stellar via two Soroban smart contracts:
+Accensa bridges x402 to Stellar around two core Soroban smart contracts (alongside 15 companion protocol contracts in `contracts/` for governance, treasury, streaming, multisig, cross-chain settlement, insurance, privacy, reputation, oracle, state channels, sharding, and refund policies):
 
 1. **ReceiptAnchor** — Merchants batch and anchor payment receipt roots on-chain using Merkle trees, giving agents verifiable proof of payment that survives server loss.
 2. **RefundVault** — A policy-bounded vault holding merchant float for automated refunds, restricted by time windows, balance limits, and merchant authorization.
@@ -54,7 +54,11 @@ Both postures are security choices, not omissions: see
 
 ## Enforced Invariants & Test Coverage Mapping
 
-Enforced invariants, each covered by a test:
+Enforced invariants, each covered by a test. The index of all 17
+deployable contracts in the workspace (eight in more depth, the other nine with
+one key invariant each) lives in
+[`docs/INVARIANTS_INDEX.md`](docs/INVARIANTS_INDEX.md). The two original x402 contracts are
+summarised here:
 
 - **No double refunds** — a `payment_ref` can only be refunded once (`AlreadyRefunded`).
   *Mapped Test:* `contracts/refund-vault/src/test.rs` -> `test_double_refund_same_payment_ref_fails`
@@ -517,7 +521,7 @@ cargo install --locked stellar-cli
 
 ```bash
 cargo test
-cargo build --target wasm32v1-none --release    # wasm artifacts
+stellar contract build --locked               # wasm artifacts
 ```
 
 ### Deploy your own

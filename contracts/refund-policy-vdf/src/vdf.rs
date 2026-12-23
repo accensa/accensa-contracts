@@ -11,7 +11,7 @@
 //! merchant's refund agent) computes the delay off-chain and submits a
 //! [`VdfProof`]; the contract checks it in microseconds, so the whole scheme
 //! fits Soroban's WASM computational budget (pinned by
-//! `test_vdf_verify_resource_cost_budget` in `vdf_test.rs`).
+//! `test_verify_resource_cost_budget` in `test.rs`).
 //!
 //! # Scheme
 //!
@@ -109,9 +109,10 @@ pub(crate) fn verify_vdf(
     proof: &[u8; 128],
 ) -> Result<(), Error> {
     let n = U1024::from_be_slice(&MODULUS);
+    let divisor = Option::from(NonZero::new(n)).ok_or(Error::NotInitialized)?;
 
     // Reduce the challenge and reject the degenerate cases x ≡ 0, 1, or N-1.
-    let x = U1024::from_be_slice(challenge).rem(&NonZero::new(n).unwrap());
+    let x = U1024::from_be_slice(challenge).rem(&divisor);
     if x <= U1024::ONE || x >= n.wrapping_sub(&U1024::ONE) {
         return Err(Error::InvalidVdfProof);
     }
@@ -124,11 +125,11 @@ pub(crate) fn verify_vdf(
     // and an honest witness is pi = 1, which the primality equation still
     // binds (y == x^r when pi = 1); a zero pi can only satisfy the equation
     // at y ≡ 0, which the y check already rejects.
-    let y = U1024::from_be_slice(output).rem(&NonZero::new(n).unwrap());
+    let y = U1024::from_be_slice(output).rem(&divisor);
     if y <= U1024::ONE || y >= n.wrapping_sub(&U1024::ONE) {
         return Err(Error::InvalidVdfProof);
     }
-    let pi = U1024::from_be_slice(proof).rem(&NonZero::new(n).unwrap());
+    let pi = U1024::from_be_slice(proof).rem(&divisor);
 
     // Challenge prime bound to the transcript (x, y, T), as passed in.
     let ell = derive_challenge(env, challenge, output, delay);
@@ -234,4 +235,27 @@ fn u128_to_u1024(v: &U128) -> U1024 {
     let mut buf = [0u8; 128];
     buf[112..].copy_from_slice(&v.to_be_bytes());
     U1024::from_be_slice(&buf)
+}
+
+#[cfg(test)]
+mod width_tests {
+    //! The docs call `MODULUS` a 1024-bit group, so the type has to actually be
+    //! one. A silently truncated or zero-padded table would keep every honest
+    //! proof verifying while collapsing the security margin.
+    use super::MODULUS;
+
+    #[test]
+    fn modulus_is_a_full_width_1024_bit_group() {
+        assert_eq!(MODULUS.len(), 128);
+        assert_ne!(MODULUS[0], 0, "modulus is zero-padded, not 1024-bit");
+    }
+
+    #[test]
+    fn modulus_has_digits_in_its_high_half() {
+        assert_ne!(
+            MODULUS[..64].iter().filter(|b| **b != 0).count(),
+            0,
+            "the high half of the modulus is empty"
+        );
+    }
 }

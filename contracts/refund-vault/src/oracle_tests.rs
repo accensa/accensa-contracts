@@ -1038,6 +1038,13 @@ mod evaluate_policy_tests {
 /// Tests for the internal `is_approved` function (strategy.rs:111)
 mod is_approved_tests {
     use super::*;
+    use crate::yield_tests::{MockYieldStrategy, MockYieldStrategyClient};
+
+    fn valid_strategy(env: &Env, vault_client: &RefundVaultClient, token: &Address) -> Address {
+        let strategy = env.register(MockYieldStrategy, ());
+        MockYieldStrategyClient::new(env, &strategy).initialize(token, &vault_client.address);
+        strategy
+    }
 
     #[test]
     fn test_is_approved_returns_false_for_unknown_strategy() {
@@ -1052,8 +1059,8 @@ mod is_approved_tests {
 
     #[test]
     fn test_is_approved_returns_true_after_approve() {
-        let (env, vault_client, merchant, _token) = setup();
-        let strategy = Address::generate(&env);
+        let (env, vault_client, _merchant, token) = setup();
+        let strategy = valid_strategy(&env, &vault_client, &token);
 
         // Initially not approved
         assert!(!env.as_contract(&vault_client.address, || is_approved(&env, &strategy)));
@@ -1068,8 +1075,8 @@ mod is_approved_tests {
 
     #[test]
     fn test_is_approved_returns_false_after_revoke() {
-        let (env, vault_client, merchant, _token) = setup();
-        let strategy = Address::generate(&env);
+        let (env, vault_client, _merchant, token) = setup();
+        let strategy = valid_strategy(&env, &vault_client, &token);
 
         vault_client.approve_yield_strategy(&strategy);
         assert!(env.as_contract(&vault_client.address, || is_approved(&env, &strategy)));

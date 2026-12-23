@@ -120,7 +120,77 @@ The `OraclePolicy` (feed, threshold, staleness bound, comparison direction)
 is merchant-configured and can be cleared at any time to restore purely
 window-based refunds.
 
+### 7. Multisig Timelock & Governance Delays
+
+When a `RefundVault` or `ReceiptAnchor` uses a `MultisigAccount` contract as its
+admin, the multisig enforces the threshold at authorization time. The
+`multisig-account` crate also provides a delayed-execution queue for high-risk
+administrative operations (`contracts/multisig-account/src/timelock.rs`):
+
+- **Queue lifecycle.** `queue_transaction` assigns a monotonically increasing
+  queue id, records the call hash, the required approval count, the designated
+  guardian, and an `execution_ledger` set to the current ledger plus the
+  requested delay. The transaction stays queued until it is executed or
+  cancelled.
+- **48-hour delay bound.** `DEFAULT_TIMELOCK_DELAY` is `34_560` ledgers, about
+  48 hours at 5 seconds per ledger. Execution before `execution_ledger` fails
+  with `Error::TimelockNotExpired`. Callers choose the delay when queueing, so
+  a shorter delay is possible only for an explicitly configured low-risk
+  operation; production high-risk operations must queue with the default
+  delay.
+- **Approval threshold and expiry.** Only registered signers may approve a
+  queued transaction (`Error::UnknownSigner` otherwise), and each signer can
+  approve once while its approval is fresh (`Error::AlreadyVoted`). An approval
+  is stamped with `created_at` and counts only for 14 days
+  (`ttl::APPROVAL_TTL_SECONDS`). Stale approvals are pruned before the quorum
+  check; a shortfall caused by pruning returns `Error::StaleSignature`.
+  Execution requires a paused check to pass and `approval_count >=
+  required_approvals`, then clears all approval records and removes the queue
+  entry so approvals cannot outlive the transaction.
+- **Guardian cancellation authority.** Each queued transaction names a
+  guardian in `QueuedTransaction::guardian`. `cancel_queued_transaction`
+  accepts the guardian or any registered signer, but only before
+  `execution_ledger`; once the delay has elapsed cancellation is refused with
+  `Error::TimelockNotExpired`. Cancellation clears the approval records and
+  removes the queue entry, so a cancelled action cannot be revived.
+- **Security guardian pause.** Separately, `set_guardian` designates a pause
+  guardian (stored under `DataKey::PauseGuardian`). The guardian can call
+  `pause`/`unpause` without a signer quorum, but cannot appoint its own
+  successor: changing or clearing the guardian requires the account's own
+  threshold authorization. While paused, `__check_auth` rejects every
+  authorization except the account's own `pause`, `unpause`, `set_guardian`,
+  and `rotate_signers_and_threshold` calls.
+- **Trust assumptions and limits.** The timelock queue is an in-crate module
+  (`pub mod timelock`), not a standalone contract entry point; integration
+  code must call it from a contract context. The guardian is trusted to cancel
+  malicious actions during the delay and is a single point of availability for
+  emergency pause, so custody should be separated from individual signers. A
+  compromised signer can still approve a queued action, but cannot execute it
+  alone unless it meets `required_approvals`, and the guardian or any honest
+  signer can cancel during the delay. The delay is measured in ledger sequence
+  numbers, so ledger-time assumptions match the network's ~5s close time.
+
+See [`MULTISIG_SECURITY.md`](MULTISIG_SECURITY.md) for the full queue
+lifecycle, delay bounds, guardian roles, threat mitigations, and emergency
+response runbooks.
+
 ## Attack Vectors and Mitigations
+
+### Compromised Multisig Signers and Rogue Admin Proposals
+- **Threat:** One or more signers of a `MultisigAccount` admin are compromised,
+  or a signer proposes a high-risk admin call (signer rotation, threshold
+  decrease, code upgrade, admin change) intended to drain or take over a
+  governed contract.
+- **Mitigation:** App-contract calls still require the multisig threshold, so
+  fewer than `threshold` compromised signers cannot authorize outbound calls
+  directly. High-risk operations route through the timelock queue with the
+  48-hour `DEFAULT_TIMELOCK_DELAY`, giving honest signers and the designated
+  guardian a full window to observe the queued call hash, reject it, and cancel
+  it before `execution_ledger`. Approvals older than 14 days are pruned, so a
+  partially assembled quorum cannot be finished indefinitely later. The
+  emergency pause blocks all outbound authorizations while leaving recovery
+  controls (`pause`, `unpause`, `set_guardian`, `rotate_signers_and_threshold`)
+  available. See [`MULTISIG_SECURITY.md`](MULTISIG_SECURITY.md).
 
 ### Replay Attacks
 - **Threat:** An attacker attempts to submit the same refund request repeatedly to drain the vault.

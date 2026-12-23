@@ -31,13 +31,12 @@ sha2 = { version = "0.10.9", default-features = false }
 # the WASM-mode estimate and fail the test if the pinned limit is exceeded.
 # NOTE: pin this to a released tag (e.g. `tag = "v0.1.0"`) once a tag exists;
 # `main` is used here so the dependency always resolves.
-budget_macros = { git = "https://github.com/Tollcraft/soroban-budget-assert.git", branch = "main", package = "budget-macros", optional = true }
+budget_macros = { git = "https://github.com/Tollcraft/soroban-budget-assert.git", rev = "35631424f88d44053f0af9fa1ad09a8a062af956", package = "budget-macros", optional = true }
 
 [dev-dependencies]
 ed25519-dalek = "3.0"
 multisig-account = { path = "../multisig-account", features = ["testutils"] }
 proptest = "1.4"
-soroban-env-host = "30.0.0"
 soroban-sdk = { workspace = true, features = ["testutils"] }
 # Test-only: lets fuzz_test.rs peek at a shard's own storage (e.g. TTLs) by
 # its DataKey type. Safe as a dev-dependency only — soroban-sdk's contract

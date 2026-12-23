@@ -106,6 +106,7 @@ pub struct StateUpdate {
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DataKey {
+    Admin,
     Channel(u64),
     ChannelCount,
     Token,
@@ -212,6 +213,16 @@ pub struct ClaimEvent {
     pub recipient: Address,
 }
 
+/// Emitted when the administrator updates the maximum channel lifetime.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MaxLifetimeUpdatedEvent {
+    #[topic]
+    pub admin: Address,
+    pub previous_lifetime: u32,
+    pub new_lifetime: u32,
+}
+
 /// Default dispute challenge period: ~1 hour at ~5 s/ledger = 720 ledgers.
 const DEFAULT_CHALLENGE_PERIOD: u32 = 720;
 
@@ -272,6 +283,10 @@ impl StateChannel {
 
         sender.require_auth();
 
+        if receiver == env.current_contract_address() || sender == receiver {
+            return Err(Error::InvalidAmount);
+        }
+
         let token: Address = env
             .storage()
             .instance()
@@ -303,7 +318,7 @@ impl StateChannel {
             dispute_extensions: 0,
             challenge_period: effective_challenge,
             sender_pubkey,
-            nonce_window: NonceWindow::empty(&env),
+            nonce_window: NonceWindow::empty(&env, channel_id),
         };
 
         env.storage()
@@ -341,40 +356,7 @@ impl StateChannel {
 
         Self::verify_state_signature(&env, &channel, &state, &signature)?;
 
-        if state.balance < 0
-            || state
-                .balance
-                .checked_add(htlc::reserved(&env, channel_id))
-                .and_then(|committed| committed.checked_add(hashlock::reserved(&env, channel_id)))
-                .is_none_or(|committed| committed > channel.amount)
-        {
-            return Err(Error::ExceedsPayment);
-        }
-        // The receiver's entitlement may only grow: a signed state that
-        // regresses the balance is stale even when its nonce is fresh.
-        if state.balance < channel.balance {
-            return Err(Error::StaleState);
-        }
-        // Consume the nonce in the sliding window; a replay or a nonce that
-        // already slid out of range is rejected here (issue #374).
-        channel.nonce_window.consume(&env, state.nonce)?;
-
-        channel.nonce = channel.nonce.max(state.nonce);
-        channel.balance = state.balance;
-
-        env.storage()
-            .instance()
-            .set(&DataKey::Channel(channel_id), &channel);
-        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
-
-        StateUpdatedEvent {
-            channel_id,
-            nonce: state.nonce,
-            balance: state.balance,
-        }
-        .publish(&env);
-
-        Ok(())
+        Self::apply_state_update(&env, channel_id, &mut channel, &state)
     }
 
     /// Submit a state update signed by a delegated ephemeral key.
@@ -402,36 +384,7 @@ impl StateChannel {
             &cert_signature,
         )?;
 
-        if state.balance < 0
-            || state
-                .balance
-                .checked_add(htlc::reserved(&env, channel_id))
-                .and_then(|committed| committed.checked_add(hashlock::reserved(&env, channel_id)))
-                .is_none_or(|committed| committed > channel.amount)
-        {
-            return Err(Error::ExceedsPayment);
-        }
-        if state.balance < channel.balance {
-            return Err(Error::StaleState);
-        }
-        channel.nonce_window.consume(&env, state.nonce)?;
-
-        channel.nonce = channel.nonce.max(state.nonce);
-        channel.balance = state.balance;
-
-        env.storage()
-            .instance()
-            .set(&DataKey::Channel(channel_id), &channel);
-        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
-
-        StateUpdatedEvent {
-            channel_id,
-            nonce: state.nonce,
-            balance: state.balance,
-        }
-        .publish(&env);
-
-        Ok(())
+        Self::apply_state_update(&env, channel_id, &mut channel, &state)
     }
 
     /// Cooperatively close the channel with the latest agreed state.
@@ -887,6 +840,65 @@ impl StateChannel {
             .unwrap_or(DEFAULT_MAX_CHANNEL_LIFETIME)
     }
 
+    /// Sets or transfers the contract administrator.
+    ///
+    /// If an administrator has already been configured, this call requires
+    /// authorization from the current administrator. If no administrator has
+    /// been set yet, it requires authorization from `new_admin`.
+    pub fn set_admin(env: Env, new_admin: Address) -> Result<(), Error> {
+        if let Some(current_admin) = env.storage().instance().get::<_, Address>(&DataKey::Admin) {
+            current_admin.require_auth();
+        } else {
+            new_admin.require_auth();
+        }
+        env.storage().instance().set(&DataKey::Admin, &new_admin);
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
+        Ok(())
+    }
+
+    /// Returns the contract administrator, if configured.
+    pub fn get_admin(env: Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::Admin)
+    }
+
+    /// Updates the maximum channel lifetime.
+    ///
+    /// Requires authorization from the configured administrator.
+    /// Fails with [`Error::NotInitialized`] if no administrator is set.
+    /// Fails with [`Error::InvalidAmount`] if `max_lifetime` is less than the default challenge period.
+    pub fn set_max_channel_lifetime(env: Env, max_lifetime: u32) -> Result<(), Error> {
+        let admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(Error::NotInitialized)?;
+        admin.require_auth();
+
+        if max_lifetime < Self::get_default_challenge_period(env.clone()) {
+            return Err(Error::InvalidAmount);
+        }
+
+        let previous_lifetime: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::MaxChannelLifetime)
+            .unwrap_or(DEFAULT_MAX_CHANNEL_LIFETIME);
+
+        env.storage()
+            .instance()
+            .set(&DataKey::MaxChannelLifetime, &max_lifetime);
+        extend_instance_ttl(&env, TTL_THRESHOLD, TTL_EXTEND);
+
+        MaxLifetimeUpdatedEvent {
+            admin,
+            previous_lifetime,
+            new_lifetime: max_lifetime,
+        }
+        .publish(&env);
+
+        Ok(())
+    }
+
     // ── Cooperative mutual close (issue #412) ────────────────────────────
 
     /// Register (or replace) the receiver's Ed25519 key for `channel_id`.
@@ -1255,11 +1267,65 @@ impl StateChannel {
         )
     }
 
+    /// Shared helper encapsulating channel phase validation, balance checks,
+    /// nonce window consumption, storage update, and event emission.
+    fn apply_state_update(
+        env: &Env,
+        channel_id: u64,
+        channel: &mut Channel,
+        state: &StateUpdate,
+    ) -> Result<(), Error> {
+        if channel.phase != ChannelPhase::Open {
+            return Err(Error::ChannelNotOpen);
+        }
+
+        if state.balance < 0
+            || state
+                .balance
+                .checked_add(htlc::reserved(env, channel_id))
+                .and_then(|committed| committed.checked_add(hashlock::reserved(env, channel_id)))
+                .is_none_or(|committed| committed > channel.amount)
+        {
+            return Err(Error::ExceedsPayment);
+        }
+        // The receiver's entitlement may only grow: a signed state that
+        // regresses the balance is stale even when its nonce is fresh.
+        if state.balance < channel.balance {
+            return Err(Error::StaleState);
+        }
+        // Consume the nonce in the sliding window; a replay or a nonce that
+        // already slid out of range is rejected here (issue #374).
+        channel.nonce_window.consume(env, state.nonce)?;
+
+        channel.nonce = channel.nonce.max(state.nonce);
+        channel.balance = state.balance;
+
+        env.storage()
+            .instance()
+            .set(&DataKey::Channel(channel_id), channel);
+        extend_instance_ttl(env, TTL_THRESHOLD, TTL_EXTEND);
+
+        StateUpdatedEvent {
+            channel_id,
+            nonce: state.nonce,
+            balance: state.balance,
+        }
+        .publish(env);
+
+        Ok(())
+    }
+
     /// Build the canonical byte representation of a state update for signing.
+    ///
+    /// The payload is domain-separated by the channel id: signatures from an
+    /// earlier closed channel lifecycle cannot be replayed on a newly opened
+    /// channel, even when the parties and balances are identical.
     fn state_payload(env: &Env, channel: &Channel, state: &StateUpdate) -> Bytes {
         let mut buf = Bytes::new(env);
         // Sender public key (32 bytes)
         buf.extend_from_slice(&channel.sender_pubkey.to_array());
+        // Channel id (8 bytes, big-endian): binds the signature to this channel
+        buf.extend_from_slice(&channel.nonce_window.channel_id.to_be_bytes());
         // Nonce (8 bytes, big-endian)
         buf.extend_from_slice(&state.nonce.to_be_bytes());
         // Balance (16 bytes, big-endian i128)

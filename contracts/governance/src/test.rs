@@ -74,13 +74,6 @@ fn stacc_exchange_rate_progression() {
 
     // Burn after lock expiry - should succeed with new exchange rate
     // 100 stACC * 1_500_000 / 1_000_000 = 150 underlying tokens
-    // The yield accrued with the rate bump is part of the locked total, so
-    // back the redemption with 150 locked underlying before burning.
-    env.as_contract(&stacc_id, || {
-        env.storage()
-            .instance()
-            .set(&LiquidStakingDataKey::TotalLocked, &150u64);
-    });
     let res = stacc.try_burn(&bob, &100);
     assert!(res.is_ok(), "burn after lock expiry should succeed");
     // The underlying redeemed should be 150 (100 * 1.5)
@@ -200,7 +193,7 @@ fn setup() -> Harness {
     let m3 = Address::generate(&env);
 
     let members = Vec::from_array(&env, [m1.clone(), m2.clone(), m3.clone()]);
-    let deposits = Vec::from_array(&env, [1u64, 1u64, 4u64]);
+    let deposits = Vec::from_array(&env, [1i128, 1i128, 4i128]);
 
     let gov_id = env.register(Governance, (members, deposits, 6000u32, 100u32));
     let gov = GovernanceClient::new(&env, &gov_id);
@@ -232,7 +225,7 @@ fn constructor_rejects_mismatched_lengths() {
     let env = Env::default();
     let m1 = Address::generate(&env);
     let members = Vec::from_array(&env, [m1]);
-    let deposits = Vec::from_array(&env, [1u64, 2u64]);
+    let deposits = Vec::from_array(&env, [1i128, 2i128]);
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         env.register(Governance, (members, deposits, 5000u32, 10u32))
     }));
@@ -247,7 +240,7 @@ fn constructor_rejects_zero_threshold() {
     let env = Env::default();
     let m1 = Address::generate(&env);
     let members = Vec::from_array(&env, [m1]);
-    let deposits = Vec::from_array(&env, [1u64]);
+    let deposits = Vec::from_array(&env, [1i128]);
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         env.register(Governance, (members, deposits, 0u32, 10u32))
     }));
@@ -259,7 +252,7 @@ fn constructor_rejects_zero_voting_period() {
     let env = Env::default();
     let m1 = Address::generate(&env);
     let members = Vec::from_array(&env, [m1]);
-    let deposits = Vec::from_array(&env, [1u64]);
+    let deposits = Vec::from_array(&env, [1i128]);
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         env.register(Governance, (members, deposits, 5000u32, 0u32))
     }));
@@ -463,6 +456,54 @@ fn quadratic_weight_is_sqrt_of_deposit() {
 }
 
 #[test]
+fn quadratic_weight_supports_large_i128_deposits() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let m1 = Address::generate(&env);
+    let m2 = Address::generate(&env);
+    let d1 = (1i128 << 50) * (1i128 << 50);
+    let d2 = 1_000_000_000_000_000_000_000_000_000_000i128;
+
+    let members = Vec::from_array(&env, [m1.clone(), m2.clone()]);
+    let deposits = Vec::from_array(&env, [d1, d2]);
+    let gov_id = env.register(Governance, (members, deposits, 5000u32, 100u32));
+    let gov = GovernanceClient::new(&env, &gov_id);
+
+    assert_eq!(gov.get_member_deposit(&m1), d1);
+    assert_eq!(gov.get_member_deposit(&m2), d2);
+    assert_eq!(gov.get_member_weight(&m1), 1u64 << 50);
+    assert_eq!(gov.get_member_weight(&m2), 1_000_000_000_000_000);
+    assert_eq!(gov.get_total_deposits(), d1 + d2);
+}
+
+#[test]
+fn constructor_rejects_negative_i128_deposit() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let m1 = Address::generate(&env);
+    let gov_id = env.register(
+        Governance,
+        (
+            Vec::from_array(&env, [m1.clone()]),
+            Vec::from_array(&env, [1i128]),
+            5000u32,
+            10u32,
+        ),
+    );
+    let res = env.as_contract(&gov_id, || {
+        Governance::__constructor(
+            env.clone(),
+            Vec::from_array(&env, [m1]),
+            Vec::from_array(&env, [-1i128]),
+            5000u32,
+            10u32,
+        )
+    });
+    assert_eq!(res, Err(Error::InvalidAmount));
+}
+
+#[test]
 fn quadratic_weight_prevents_whale_domination() {
     let env = Env::default();
     env.mock_all_auths();
@@ -475,7 +516,7 @@ fn quadratic_weight_prevents_whale_domination() {
     // With linear voting, m2 would have 100x more power
     // With quadratic voting, m2 has only 10x more power
     let members = Vec::from_array(&env, [m1.clone(), m2.clone()]);
-    let deposits = Vec::from_array(&env, [100u64, 10000u64]);
+    let deposits = Vec::from_array(&env, [100i128, 10000i128]);
     let gov_id = env.register(Governance, (members, deposits, 5000u32, 100u32));
     let gov = GovernanceClient::new(&env, &gov_id);
 
@@ -537,7 +578,7 @@ fn maximum_anonymity_set_fits_soroban_cpu_budget() {
         let secret = crate::ring_sig::test_support::secret(&env, u64::from(seed));
         let public_key = crate::ring_sig::test_support::public(&env, &secret);
         members.push_back(member);
-        deposits.push_back(1u64);
+        deposits.push_back(1i128);
         ring.push_back(public_key);
         secrets.push(secret);
     }
@@ -996,4 +1037,104 @@ fn optimistic_proposal_id_does_not_collide_with_standard_proposal() {
 
     let opt_prop = h.gov.get_optimistic_proposal(&opt_id);
     assert_eq!(opt_prop.proposer, h.m2);
+}
+
+#[test]
+fn stacc_rate_reads_uninitialized_returns_error() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let stacc_id = env.register(LiquidStaking, ());
+    let stacc = LiquidStakingClient::new(&env, &stacc_id);
+
+    // Rate read on uninitialized instance returns NotInitialized
+    let res = stacc.try_get_exchange_rate();
+    assert_eq!(res, Err(Ok(LiquidStakingError::NotInitialized)));
+
+    // Burn on uninitialized instance surfaces NotInitialized
+    let user = Address::generate(&env);
+    let burn_res = stacc.try_burn(&user, &100);
+    assert_eq!(burn_res, Err(Ok(LiquidStakingError::NotInitialized)));
+}
+
+#[test]
+fn stacc_burn_rate_above_1e6_regression() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let stacc_id = env.register(LiquidStaking, ());
+    let stacc = LiquidStakingClient::new(&env, &stacc_id);
+    stacc.initialize(&1_000_000);
+
+    let alice = Address::generate(&env);
+    stacc.mint(&alice, &100);
+
+    assert_eq!(stacc.get_total_supply(), 100);
+    assert_eq!(stacc.get_total_locked(), 100);
+    assert_eq!(stacc.get_user_stacc_balance(&alice), 100);
+
+    // Rate increases to 2.0x (2_000_000)
+    stacc.set_exchange_rate(&2_000_000);
+    assert_eq!(stacc.get_exchange_rate(), 2_000_000);
+
+    // Advance past lock epoch (86400 ledgers)
+    env.ledger().with_mut(|l| l.sequence_number += 86400 + 1);
+
+    // Burn 100 stACC - underlying_redeemed would be 200, which exceeds 100 locked_underlying.
+    // Call must succeed without MathOverflow.
+    let res = stacc.try_burn(&alice, &100);
+    assert!(
+        res.is_ok(),
+        "burn after rate bump must succeed without MathOverflow"
+    );
+
+    // Invariant: sum of per-user locked_underlying == total_locked == 0
+    assert_eq!(stacc.get_total_supply(), 0);
+    assert_eq!(stacc.get_total_locked(), 0);
+    assert_eq!(stacc.get_user_stacc_balance(&alice), 0);
+
+    let user_data = env.as_contract(&stacc_id, || {
+        env.storage()
+            .persistent()
+            .get::<_, UserData>(&LiquidStakingDataKey::User(alice.clone()))
+            .unwrap()
+    });
+    assert_eq!(user_data.locked_underlying, 0);
+    assert_eq!(user_data.stacc_balance, 0);
+}
+
+/// Issue #1066: `Governance::vote` routes yes and no weight accumulation
+/// through the shared `accumulate_quadratic_weight` helper, so both tallies
+/// update identically and dissent tracking still follows a no vote.
+#[test]
+fn vote_tallies_yes_and_no_weights_through_shared_helper() {
+    let h = setup();
+    let (target, function, args) = set_value_call(&h.env, &h.target, 1);
+    let id = h.gov.propose(&h.m1, &target, &function, &args);
+
+    // m3 has quadratic weight 2, m1 has weight 1 (deposits 4 and 1).
+    h.gov.vote(&h.m3, &id, &true);
+    let after_yes = h.gov.get_proposal(&id);
+    assert_eq!(after_yes.yes_weight, 2);
+    assert_eq!(after_yes.no_weight, 0);
+    assert!(!h.gov.has_dissented(&id, &h.m3));
+
+    h.gov.vote(&h.m1, &id, &false);
+    let after_no = h.gov.get_proposal(&id);
+    assert_eq!(after_no.yes_weight, 2);
+    assert_eq!(after_no.no_weight, 1);
+    assert!(h.gov.has_dissented(&id, &h.m1));
+    assert!(!h.gov.has_dissented(&id, &h.m3));
+
+    // A fresh proposal shows the no-only path leaves yes untouched.
+    let (target2, function2, args2) = set_value_call(&h.env, &h.target, 2);
+    let id2 = h.gov.propose(&h.m2, &target2, &function2, &args2);
+    h.gov.vote(&h.m1, &id2, &true);
+    let p2 = h.gov.get_proposal(&id2);
+    assert_eq!(p2.yes_weight, 1);
+    assert_eq!(p2.no_weight, 0);
+    h.gov.vote(&h.m2, &id2, &false);
+    let p2 = h.gov.get_proposal(&id2);
+    assert_eq!(p2.yes_weight, 1);
+    assert_eq!(p2.no_weight, 1);
 }
