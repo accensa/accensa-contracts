@@ -206,7 +206,7 @@ mod tests {
     use crate::testutils::make_auth_entry_with_nonce;
     use crate::{Error, MultisigAccount, MultisigAccountClient};
     use soroban_sdk::{
-        testutils::{Address as _, Events as _, Ledger as _},
+        testutils::{storage::Instance as _, Address as _, Events as _, Ledger as _},
         token::{StellarAssetClient, TokenClient},
         vec, Address, Env, IntoVal, Val,
     };
