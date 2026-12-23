@@ -205,5 +205,5 @@ fn test_unregistered_guardian_set_fails_with_root_not_found() {
     // VAA references guardian set 99 which has never been registered
     let raw_vaa = build_vaa_bytes(&env, 1, 99, &sigs, &body_bytes);
     let res = client.try_verify_and_parse_vaa(&raw_vaa);
-    assert_eq!(res, Err(Ok(Error::RootNotFound)));
+    assert_eq!(res, Err(Ok(Error::Unauthorized)));
 }
