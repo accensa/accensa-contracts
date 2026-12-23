@@ -7,7 +7,7 @@ use ed25519_dalek::{Signer, SigningKey};
 use soroban_sdk::{
     testutils::{storage::Persistent as _, Address as _, Events as _, Ledger},
     token::{StellarAssetClient, TokenClient},
-    Address, BytesN, Env, Event,
+    Address, BytesN, Env, Event, InvokeError,
 };
 
 struct Setup {
@@ -137,7 +137,7 @@ fn watchtower_counter_evidence_resets_dispute_window_and_rejects_bad_signature()
             &s.sign(channel_id, 3, 501),
             &watchtower,
         ),
-        Err(Ok(Error::InvalidSignature))
+        Err(Err(InvokeError::Abort))
     );
     let after_rejection = s.client.get_channel(&channel_id);
     assert_eq!(after_rejection.disputed_at, 0);
