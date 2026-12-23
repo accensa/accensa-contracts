@@ -86,10 +86,19 @@ fn store(env: &Env, channel_id: u64, bounty: &WatchtowerBounty) {
 }
 
 /// Configure (or update) the bounty on `channel_id`. Receiver-authorized.
+///
+/// Allowed only while a counter-proof can still be filed: on an `Open` channel,
+/// or on a `Closed` or `Disputed` one whose dispute window has not passed.
 pub(crate) fn set_bounty(env: &Env, channel_id: u64, reward_bps: u32) -> Result<(), Error> {
     let channel = crate::StateChannel::get_channel(env.clone(), channel_id)?;
-    if channel.phase == ChannelPhase::Finalized {
-        return Err(Error::ChannelAlreadyClosed);
+    let window_started = match channel.phase {
+        ChannelPhase::Open => None,
+        ChannelPhase::Closed => Some(channel.closed_at),
+        ChannelPhase::Disputed => Some(channel.disputed_at),
+        ChannelPhase::Finalized => return Err(Error::ChannelAlreadyClosed),
+    };
+    if let Some(started) = window_started {
+        crate::dispute::ensure_window_open(env, started, channel.challenge_period)?;
     }
     channel.receiver.require_auth();
     if reward_bps > MAX_REWARD_BPS {
