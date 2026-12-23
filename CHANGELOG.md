@@ -1970,6 +1970,8 @@ proof)` for randomness-verification flows, and its cost is pinned by a
   37,376 → 56,320 bytes; `receipt_anchor.wasm` 24,576 → 33,792 bytes on the
   current toolchain).
 
+- **`oracle` & `deploy.sh` (issues #1124, #1125, #1126, #1127):** `deploy.sh` now accepts only `testnet`, `futurenet` and `pubnet`, and the pubnet gate also refuses untracked files. `set_round_data` and `validate_round` now reject a round whose `started_at` is after `updated_at` as `IncompleteRound`. The shared error enum declarations are in ascending numeric order; no variant or discriminant changed.
+
 ## [0.3.0] — 2026-08-26
 
 ### ⚠️ Breaking

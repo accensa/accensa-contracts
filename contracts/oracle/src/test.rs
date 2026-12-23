@@ -220,3 +220,32 @@ fn get_admin_returns_the_address_supplied_at_construction() {
     let c = ChainlinkConsumerClient::new(&env, &id);
     assert_eq!(c.get_admin(), Some(admin));
 }
+
+#[test]
+fn round_answered_before_it_started_is_rejected() {
+    let (env, id, _) = setup();
+    let c = ChainlinkConsumerClient::new(&env, &id);
+    env.ledger().with_mut(|l| l.sequence_number = 600);
+
+    // Started at ledger 500, answered at ledger 400.
+    let backwards = RoundData {
+        started_at: 500,
+        ..round(1, 100, 400)
+    };
+    assert_eq!(
+        c.try_set_round_data(&backwards),
+        Err(Ok(Error::IncompleteRound))
+    );
+    assert_eq!(
+        crate::chainlink::validate_round(&backwards, 600, 0),
+        Err(Error::IncompleteRound)
+    );
+
+    // The same two ledgers in the right order are accepted.
+    let forwards = RoundData {
+        started_at: 400,
+        ..round(1, 100, 500)
+    };
+    c.set_round_data(&forwards);
+    assert_eq!(c.latest_answer(&0), 100);
+}

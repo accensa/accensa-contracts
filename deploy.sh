@@ -305,6 +305,16 @@ parse_args() {
         ;;
     esac
   done
+
+  # Checked here, not per flag, so a NETWORK taken from the environment is
+  # covered too. A typo such as `puubnet` would otherwise skip the pubnet gate.
+  case "$NETWORK" in
+    testnet | futurenet | pubnet) ;;
+    *)
+      echo "Error: unknown network '$NETWORK'. Accepted: testnet, futurenet, pubnet." >&2
+      exit 1
+      ;;
+  esac
 }
 
 # Validate pubnet deployment prerequisites.
@@ -325,6 +335,16 @@ validate_pubnet() {
   if ! git diff --cached --quiet 2>/dev/null; then
     echo "❌ FAIL: Staged changes in working tree." >&2
     echo "   Commit or unstage all changes before deploying to pubnet." >&2
+    errors=$((errors + 1))
+  fi
+  # Neither diff reports an untracked file, yet the build can pick one up, so
+  # the recorded commit SHA would not describe the deployed bytecode.
+  local untracked
+  untracked=$(git ls-files --others --exclude-standard -- ':/' 2>/dev/null)
+  if [ -n "$untracked" ]; then
+    echo "❌ FAIL: Untracked files in the working tree:" >&2
+    printf '%s\n' "$untracked" | sed 's/^/   /' >&2
+    echo "   Commit or remove them before deploying to pubnet." >&2
     errors=$((errors + 1))
   fi
 
