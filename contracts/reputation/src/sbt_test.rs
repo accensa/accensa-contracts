@@ -9,7 +9,10 @@ extern crate std;
 use super::*;
 use soroban_sdk::{
     events::Event as _,
-    testutils::{Address as _, EnvTestConfig, Events as _, Ledger, MockAuth, MockAuthInvoke},
+    testutils::{
+        storage::Persistent as _, Address as _, EnvTestConfig, Events as _, Ledger, MockAuth,
+        MockAuthInvoke,
+    },
     IntoVal, String as SdkString,
 };
 
@@ -256,12 +259,17 @@ fn revoked_owner_still_blocked_after_live_credential_window_expires() {
     s.client.issue(&s.merchant, &1);
     s.client.revoke(&s.merchant);
 
+    // The tombstone written by revoke() must carry the extended TTL, not just
+    // the network floor.
+    assert_eq!(
+        revoked_ttl(&s.env, &s.client.address, &s.merchant),
+        crate::sbt::REVOKED_TOMBSTONE_TTL_LEDGERS
+    );
+
     // Advance the ledger past the ~30-day (~518,400 ledger) live-credential
     // window. The tombstone must still block re-issue, so it must outlive the
     // credential window by a wide margin.
-    s.env
-        .ledger()
-        .with_mut(|li| li.sequence_number = s.env.ledger().sequence() + 600_000);
+    s.env.ledger().with_mut(|li| li.sequence_number += 600_000);
 
     assert_eq!(
         s.client.try_issue(&s.merchant, &1),
@@ -426,6 +434,14 @@ fn revoked_present(env: &Env, contract: &Address, owner: &Address) -> bool {
         env.storage()
             .persistent()
             .has(&SbtDataKey::Revoked(owner.clone()))
+    })
+}
+
+fn revoked_ttl(env: &Env, contract: &Address, owner: &Address) -> u32 {
+    env.as_contract(contract, || {
+        env.storage()
+            .persistent()
+            .get_ttl(&SbtDataKey::Revoked(owner.clone()))
     })
 }
 

@@ -479,7 +479,10 @@ mod tests {
         assert_eq!(result, Ok(25_000));
         let token = soroban_sdk::token::Client::new(&h.env, &h.token);
         assert_eq!(token.balance(&h.contract_id), 35_000);
-        assert!(token.balance(&h.contract_id) >= vesting_liability(&h.env));
+        let liability = h
+            .env
+            .as_contract(&h.contract_id, || vesting_liability(&h.env));
+        assert!(token.balance(&h.contract_id) >= liability);
     }
 
     #[test]
@@ -576,9 +579,14 @@ mod tests {
         client.set_reserve_bps(&0u32);
 
         // Admin rebalance rotates the portfolio (deploys everything with 0% reserve).
-        let deployed_before = strategies::deployed_total(&h.env);
+        let deployed_before = h
+            .env
+            .as_contract(&h.contract_id, || strategies::deployed_total(&h.env));
         let rotated = client.rebalance_portfolio();
         assert_eq!(rotated, 60_000);
-        assert!(strategies::deployed_total(&h.env) > deployed_before);
+        let deployed_after = h
+            .env
+            .as_contract(&h.contract_id, || strategies::deployed_total(&h.env));
+        assert!(deployed_after > deployed_before);
     }
 }

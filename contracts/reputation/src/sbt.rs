@@ -153,9 +153,11 @@ pub fn burn(env: &Env, owner: &Address) -> Result<SoulboundToken, SbtError> {
     env.storage().persistent().remove(&key);
     let tombstone = SbtDataKey::Revoked(owner.clone());
     env.storage().persistent().set(&tombstone, &true);
-    env.storage()
-        .persistent()
-        .extend_ttl(&tombstone, 100, REVOKED_TOMBSTONE_TTL_LEDGERS);
+    env.storage().persistent().extend_ttl(
+        &tombstone,
+        REVOKED_TOMBSTONE_TTL_LEDGERS,
+        REVOKED_TOMBSTONE_TTL_LEDGERS,
+    );
     Ok(sbt)
 }
 
