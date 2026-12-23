@@ -9,6 +9,8 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
+- **Dependency cleanup:** removed the unused `soroban-env-host` dev-dependency from `receipt-anchor`, which pulled a second SDK generation into the lockfile, and the `deny.toml` waivers that existed only for it. No contract code changes.
+
 - **`multisig-account` (issue #1171):** Store sub-threshold spending per signer in a single current-window record, replacing the token map at window reset instead of retaining one instance-storage entry per signer/token.
 
 - **`governance` (issue #1166):** `enable_timelock` now returns `Error::AlreadyExecuted` when the timelock is already on, without writing state or publishing a second `TimelockEnabled` event. The first call still publishes the event once.
