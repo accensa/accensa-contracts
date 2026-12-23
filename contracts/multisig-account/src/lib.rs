@@ -78,12 +78,16 @@ pub enum DataKey {
     /// Instance: daily allowance for sub-threshold spends of a token (`i128`).
     DailyLimit(Address),
     /// Instance: a signer's spending of a token in the current window
-    /// ([`limits::SpendingLimit`]).
+    /// ([`limits::SpendingLimit`]). Retained for compatibility with existing
+    /// storage keys.
     Spending(Address, Address),
     /// Instance: `true` while the emergency pause is engaged.
     Paused,
     /// Instance: security guardian allowed to pause/unpause on its own.
     PauseGuardian,
+    /// Instance: one signer's spending by token for the current window
+    /// ([`limits::SignerSpending`]).
+    SpendingBySigner(Address),
 }
 
 /// A threshold account enforcing that `threshold` distinct registered signers
