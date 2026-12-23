@@ -9,6 +9,10 @@
 # ---------------------------------------------------------------------------
 # BASELINE PROVENANCE (read this before touching any `*_limit` below)
 # ---------------------------------------------------------------------------
+# Every ceiling below is traced to its measuring test, measured number and
+# safety margin in docs/BUDGET_PROVENANCE.md. Update that file whenever a limit
+# here changes, so the provenance never drifts from the configuration.
+#
 # The `*_limit` values under `[functions.*]` are the COMMITTED BASELINES. They
 # are captured from measurements and rounded UP to a conservative ceiling, and
 # they are NOT regenerated automatically on every run.
@@ -37,7 +41,7 @@
 # https://lab.stellar.org/network-limits (mainnet, 2025; testnet tracks these
 # closely and they are validator-tunable):
 #   CPU instructions : 100,000,000
-#   Memory bytes     :  40,000,000
+#   Memory bytes     :  41,943,040  (40 MiB, a binary unit)
 #   Read bytes       :     200,000
 #   Write bytes      :      66,000
 # (Ledger-entry access counts are also capped — 40 reads / 25 writes per tx —
@@ -71,6 +75,10 @@ source = "alice"
 # need a Tier B simulation, and no signed result is committed for these entry
 # points.
 
+# Manifest parity: scripts/check_budget_manifest.py verifies that every
+# [functions.*] block below has a matching #[budget_*_lt] measurement test in
+# the test suite, and that no new measurement test is missing a ceiling entry.
+# Run it locally with: python3 scripts/check_budget_manifest.py
 [functions.anchor_batch_1]
 args = ["--count", "1"]
 cpu_limit = 3286000
@@ -122,12 +130,21 @@ cpu_limit = 22212000
 read_limit = 20000
 write_limit = 20000
 
+# RefundVault `refund` (Report tier). Tier A gate is `budget_refund`
+# (contracts/refund-vault/src/budget_test.rs:87-88, 2,870,000); the test-host
+# regression is `test_refund_resource_cost_budget`
+# (contracts/refund-vault/src/fuzz_test.rs:391-395). This Report ceiling is set
+# conservatively below the Tier A gate; raising it needs a signed Tier B
+# measurement. Provenance: docs/BUDGET_PROVENANCE.md section RefundVault.
 [functions.refund]
 args = ["--amount", "120000"]
 cpu_limit = 2000000
 read_limit = 5000
 write_limit = 3000
 
+# RefundVault `deposit` (Report tier). Tier A gate is `budget_deposit`
+# (contracts/refund-vault/src/budget_test.rs:78-79, 1,600,000).
+# Provenance: docs/BUDGET_PROVENANCE.md section RefundVault.
 [functions.deposit]
 args = ["--amount", "600000"]
 cpu_limit = 1500000

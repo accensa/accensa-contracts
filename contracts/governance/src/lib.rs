@@ -192,6 +192,9 @@ pub enum Error {
     /// A math input was negative, such as a negative token deposit passed to
     /// the i128 integer square root.
     InvalidAmount = 36,
+    /// A proposal target is not allowed, such as the governance contract
+    /// itself on the optimistic track.
+    InvalidTarget = 37,
 }
 
 /// Storage keys for governance's instance settings, member deposits, proposals and per-voter markers.

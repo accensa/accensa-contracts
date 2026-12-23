@@ -388,3 +388,24 @@ fn watchtower_reward_event_matches_balance_and_pins_bounty_key_lifecycle() {
         })
     );
 }
+
+/// A bounty can still be set on a closed channel while the receiver can dispute
+/// it, and no longer once the window has passed.
+#[test]
+fn bounty_on_a_closed_channel_needs_an_open_dispute_window() {
+    let s = setup();
+    let channel_id = s.open(1_000, 100);
+    let s1 = s.state(1, 100);
+    s.client
+        .close_channel(&channel_id, &s1, &s.sign(channel_id, 1, 100));
+
+    s.client.set_watchtower_bounty(&channel_id, &500);
+    assert_eq!(s.client.get_watchtower_bounty(&channel_id), 500);
+
+    s.env.ledger().with_mut(|l| l.sequence_number += 101);
+    assert_eq!(
+        s.client.try_set_watchtower_bounty(&channel_id, &1_000),
+        Err(Ok(Error::ChallengeExpired))
+    );
+    assert_eq!(s.client.get_watchtower_bounty(&channel_id), 500);
+}

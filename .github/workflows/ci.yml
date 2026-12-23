@@ -62,7 +62,7 @@ jobs:
         # One key for one job. The old file had four near-identical keys
         # (cargo-clippy-, cargo-test-, cargo-bench-, cargo-budget-,
         # cargo-wasm-), so each job warmed its own copy of the same build.
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
@@ -150,6 +150,11 @@ jobs:
         # macro tests. These read the prebuilt WASM via `register_contract_wasm`
         # and fail the PR if any scaling op exceeds its committed threshold.
         run: cargo test -p receipt-anchor -p refund-vault -p state-channel -p upto-authorization --features budget-assert
+
+      - name: Budget manifest parity
+        # Fails when a budget.toml [functions.*] block has no matching
+        # measurement test, or when a new measurement test lacks a ceiling.
+        run: python3 scripts/check_budget_manifest.py
 
       - id: vector-parity-local
         name: Vector parity, local half

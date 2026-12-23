@@ -31,6 +31,10 @@
 //! - **Once**: an executed proposal can never execute again
 //!   ([`Error::AlreadyExecuted`]); a member vetoes a given proposal once
 //!   ([`Error::AlreadyVetoed`]).
+//! - **Target**: a target may be any deployed contract except the governance
+//!   contract itself. A self-call would run as the governance contract and
+//!   pass its `current_contract_address().require_auth()` gates without a
+//!   vote, so `submit` refuses it with [`Error::InvalidTarget`].
 
 use soroban_sdk::{contractevent, contracttype, Address, Env, Symbol, Val, Vec};
 
@@ -122,8 +126,10 @@ pub struct OptimisticExecutedEvent {
 /// Queue a new optimistic proposal for `target.function(args)` and return its
 /// freshly allocated id.
 ///
-/// Pre-conditions: `proposer`'s authorization, and non-zero quadratic weight —
-/// `Error::NotAMember` when `quadratic_weight(env, proposer)` is `0`. On
+/// Pre-conditions: `proposer`'s authorization, non-zero quadratic weight —
+/// `Error::NotAMember` when `quadratic_weight(env, proposer)` is `0` — and a
+/// `target` other than this contract — `Error::InvalidTarget` when `target` is
+/// `env.current_contract_address()`, refused before any id is allocated. On
 /// success the proposal opens an `OPTIMISTIC_CHALLENGE_WINDOW`-ledger challenge
 /// window, is persisted with `veto_weight` `0` and neither executed nor vetoed,
 /// and emits [`OptimisticQueuedEvent`].
@@ -138,6 +144,12 @@ pub(crate) fn submit(
     if quadratic_weight(env, proposer) == 0 {
         return Err(Error::NotAMember);
     }
+    // A self-call runs as the governance contract, so its
+    // `current_contract_address().require_auth()` gates would pass without a
+    // vote. Refuse it before storing the proposal.
+    if *target == env.current_contract_address() {
+        return Err(Error::InvalidTarget);
+    }
 
     let id: u64 = env
         .storage()
@@ -147,7 +159,15 @@ pub(crate) fn submit(
         + 1;
     env.storage().instance().set(&DataKey::OptimisticCount, &id);
 
-    let deadline = env.ledger().sequence() + OPTIMISTIC_CHALLENGE_WINDOW;
+    // Saturating so a submission near u32::MAX cannot wrap the deadline behind
+    // the current ledger, which would close the challenge window immediately.
+    // A deadline pinned at u32::MAX means the window runs to the end of the
+    // ledger range: vetoes stay possible until the ledger sequence reaches the
+    // ceiling, i.e. the proposal can always be stopped.
+    let deadline = env
+        .ledger()
+        .sequence()
+        .saturating_add(OPTIMISTIC_CHALLENGE_WINDOW);
     let proposal = OptimisticProposal {
         proposer: proposer.clone(),
         target: target.clone(),
@@ -366,7 +386,10 @@ mod tests {
     /// 2.67) needs weight 3, i.e. m3 plus one other member. m3 alone (2) or
     /// m1 + m2 (2) fall short.
     fn setup() -> Harness {
-        let env = Env::default();
+        setup_with_env(Env::default())
+    }
+
+    fn setup_with_env(env: Env) -> Harness {
         env.mock_all_auths();
 
         let m1 = Address::generate(&env);
@@ -524,6 +547,24 @@ mod tests {
     }
 
     #[test]
+    fn submit_refuses_governance_self_target() {
+        let h = setup();
+        let gov_addr = h.gov.address.clone();
+        let function = Symbol::new(&h.env, "set_treasury_token");
+        let args = Vec::from_array(&h.env, [h.target.into_val(&h.env)]);
+
+        assert_eq!(
+            h.gov
+                .try_optimistic_submit(&h.m1, &gov_addr, &function, &args),
+            Err(Ok(Error::InvalidTarget))
+        );
+        // Nothing was stored: the next id is still 1.
+        let (target, function, args) = set_value_call(&h.env, &h.target, 1);
+        let id = h.gov.optimistic_submit(&h.m1, &target, &function, &args);
+        assert_eq!(id, 1);
+    }
+
+    #[test]
     fn non_member_cannot_submit_optimistically() {
         let h = setup();
         let (target, function, args) = set_value_call(&h.env, &h.target, 5);
@@ -533,6 +574,30 @@ mod tests {
             h.gov
                 .try_optimistic_submit(&outsider, &target, &function, &args),
             Err(Ok(Error::NotAMember))
+        );
+    }
+
+    #[test]
+    fn optimistic_deadline_at_high_sequence() {
+        // Submit near the ceiling of the ledger sequence range. The deadline
+        // saturates at u32::MAX instead of wrapping behind the current ledger.
+        let high = u32::MAX - OPTIMISTIC_CHALLENGE_WINDOW + 1;
+        let env = Env::default();
+        env.ledger().with_mut(|l| {
+            l.sequence_number = high;
+            // Keep the host's max-live-until arithmetic within u32 range at
+            // this sequence while still covering the challenge window.
+            l.max_entry_ttl = OPTIMISTIC_CHALLENGE_WINDOW;
+        });
+        let h = setup_with_env(env);
+        let (target, function, args) = set_value_call(&h.env, &h.target, 7);
+        let id = h.gov.optimistic_submit(&h.m1, &target, &function, &args);
+
+        // The deadline saturates at u32::MAX when the ledger is near the max,
+        // keeping the challenge window open (no wrap-around).
+        assert_eq!(
+            h.gov.get_optimistic_proposal(&id).challenge_deadline_ledger,
+            u32::MAX
         );
     }
 

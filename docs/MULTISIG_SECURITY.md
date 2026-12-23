@@ -49,7 +49,7 @@ powers. It complements the trust model in [SECURITY_MODEL.md](SECURITY_MODEL.md)
 
 ## Delay Bounds
 
-- `DEFAULT_TIMELOCK_DELAY = 345600` ledgers, approximately 48 hours at 5 seconds
+- `DEFAULT_TIMELOCK_DELAY = 34_560` ledgers, approximately 48 hours at 5 seconds
   per ledger. High-risk operations (signer set updates, threshold decreases,
   code upgrades) are expected to queue with this delay.
 - The delay is caller-supplied per queue entry. The contract enforces the

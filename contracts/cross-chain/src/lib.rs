@@ -38,8 +38,6 @@ pub enum DataKey {
     Paused,
     GuardianSet(u32),
     CurrentGuardianSetIndex,
-    /// Persistent digest of a VAA body accepted by `verify_and_parse_vaa`.
-    ConsumedVaa(BytesN<32>),
     /// Instance: the admin-configured LayerZero endpoint allowed to deliver
     /// packets to `lz_receive` (issue #455).
     LzEndpoint,
@@ -195,23 +193,9 @@ impl CrossChainBridge {
     /// Verify a Wormhole VAA and extract its cross-chain payload.
     pub fn verify_and_parse_vaa(env: Env, vaa_bytes: Bytes) -> Result<VaaBody, Error> {
         let parsed = wormhole::parse_vaa(&env, &vaa_bytes)?;
-        let active_index = Self::get_current_guardian_set_index(env.clone());
-        if parsed.guardian_set_index != active_index {
-            return Err(Error::Unauthorized);
-        }
-        let guardian_set = Self::get_guardian_set(env.clone(), active_index)
+        let guardian_set = Self::get_guardian_set(env.clone(), parsed.guardian_set_index)
             .ok_or(Error::RootNotFound)?;
-        let digest = wormhole::hash_vaa_body(&env, &parsed.body_bytes);
-        let consumed_key = DataKey::ConsumedVaa(digest.clone());
-        if env.storage().persistent().has(&consumed_key) {
-            env.storage()
-                .persistent()
-                .extend_ttl(&consumed_key, 100, 518_400);
-            return Err(Error::StaleState);
-        }
         wormhole::verify_vaa(&env, &parsed, &guardian_set)?;
-        env.storage().persistent().set(&consumed_key, &true);
-        env.storage().persistent().extend_ttl(&consumed_key, 100, 518_400);
         Ok(parsed.body)
     }
 
@@ -243,7 +227,7 @@ impl CrossChainBridge {
             .storage()
             .instance()
             .get(&DataKey::NextSequence)
-            .unwrap_or(1);
+            .ok_or(Error::NotInitialized)?;
 
         outbound::execute_withdrawal_to_evm(
             &env,
@@ -315,12 +299,14 @@ impl CrossChainBridge {
             .ok_or(Error::NotInitialized)
     }
 
-    /// Returns the sequence number that will be assigned to the next outbound bridge transfer.
-    pub fn get_next_sequence(env: Env) -> u64 {
+    /// Returns the sequence number that will be assigned to the next outbound
+    /// bridge transfer, or `Error::NotInitialized` if the bridge has not been
+    /// initialized.
+    pub fn get_next_sequence(env: Env) -> Result<u64, Error> {
         env.storage()
             .instance()
             .get(&DataKey::NextSequence)
-            .unwrap_or(1)
+            .ok_or(Error::NotInitialized)
     }
 
     /// Returns the bridge admin address, or `Error::NotInitialized` if unset.

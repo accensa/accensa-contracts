@@ -159,8 +159,8 @@ test-host regressions listed above.
 
 CPU limit is 100,000,000 instructions (`budget.toml:27`,
 `contracts/receipt-anchor/src/budget_test.rs:237`). Memory limit is 40 MiB =
-41,943,040 bytes (`contracts/receipt-anchor/src/budget_test.rs:238`;
-`budget.toml:28` rounds this to 40,000,000).
+41,943,040 bytes (`contracts/receipt-anchor/src/budget_test.rs:238`, matching the
+network limits listed in `budget.toml`).
 
 Measured values below are the committed baselines from the Resource Results
 section; percentages are `baseline / network limit`. The 15% gate ceiling is

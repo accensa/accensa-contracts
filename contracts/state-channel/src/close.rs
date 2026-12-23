@@ -20,11 +20,18 @@
 //! It works from `Open`, `Closed` or `Disputed`, skipping any running
 //! challenge window. Since the channel record is deleted, the same envelope
 //! cannot be used twice.
+//!
+//! It is refused while an HTLC hop or hashlock payment is pending, because the
+//! escrow reserved for it is not yet either party's to split. Settle the hop
+//! first (`resolve_htlc` or the preimage reveal while the channel is `Open`,
+//! `refund_htlc` once its timeout has passed), then close. A hashlock payment
+//! has no timeout, so one whose preimage is never revealed leaves only the
+//! unilateral close.
 
 use accensa_common::Error;
 use soroban_sdk::{contractevent, contracttype, token, xdr::ToXdr, Address, Bytes, BytesN, Env};
 
-use crate::{crypto, ChannelPhase, DataKey};
+use crate::{crypto, hashlock, htlc, ChannelPhase, DataKey};
 
 const PAYLOAD_DOMAIN: &[u8] = b"accensa-mutual-close-v1";
 
@@ -93,6 +100,9 @@ pub(crate) fn mutual_close(
     let channel = crate::StateChannel::get_channel(env.clone(), channel_id)?;
     if channel.phase == ChannelPhase::Finalized {
         return Err(Error::ChannelAlreadyClosed);
+    }
+    if htlc::reserved(env, channel_id) != 0 || hashlock::reserved(env, channel_id) != 0 {
+        return Err(Error::InsufficientChannelBalance);
     }
     let receiver_pubkey = receiver_key(env, channel_id).ok_or(Error::InvalidSignature)?;
 
