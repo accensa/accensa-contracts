@@ -53,8 +53,8 @@
 
 use accensa_common::Error;
 use crypto_bigint::{
-    modular::runtime_mod::{DynResidue, DynResidueParams},
-    Encoding, NonZero, U1024, U128,
+    modular::{MontyForm, MontyParams},
+    NonZero, U1024, U128,
 };
 use soroban_sdk::{Bytes, Env};
 
@@ -136,9 +136,9 @@ pub(crate) fn verify_vdf(
     // r = 2^delay mod ell, then check y == pi^ell * x^r (mod N).
     let r = pow_mod_128(&U128::from_u32(2), &ell, &U128::from_u32(delay));
 
-    let params = DynResidueParams::new(&n);
-    let pi_pow = DynResidue::new(&pi, params).pow(&u128_to_u1024(&ell));
-    let x_pow = DynResidue::new(&x, params).pow(&u128_to_u1024(&r));
+    let params = MontyParams::new(n.to_odd().expect("modulus must be odd"));
+    let pi_pow = MontyForm::new(&pi, params).pow(&u128_to_u1024(&ell));
+    let x_pow = MontyForm::new(&x, params).pow(&u128_to_u1024(&r));
     let rhs = pi_pow.mul(&x_pow).retrieve();
 
     if rhs == y {
@@ -183,8 +183,8 @@ pub(crate) fn derive_challenge(
 
 /// `base^exp mod m` for 128-bit values, via Montgomery arithmetic.
 fn pow_mod_128(base: &U128, modulus: &U128, exp: &U128) -> U128 {
-    let params = DynResidueParams::new(modulus);
-    DynResidue::new(base, params).pow(exp).retrieve()
+    let params = MontyParams::new(modulus.to_odd().expect("modulus must be odd"));
+    MontyForm::new(base, params).pow(exp).retrieve()
 }
 
 /// Deterministic Miller-Rabin primality test for 128-bit candidates.
@@ -206,19 +206,19 @@ fn miller_rabin(n: &U128) -> bool {
         s += 1;
     }
 
-    let params = DynResidueParams::new(n);
+    let params = MontyParams::new(n.to_odd().expect("modulus must be odd"));
     'base: for base in MR_BASES {
         let a = U128::from_u32(base);
         if a >= *n {
             continue;
         }
-        let mut x = DynResidue::new(&a, params).pow(&d).retrieve();
+        let mut x = MontyForm::new(&a, params).pow(&d).retrieve();
         if x == one || x == n_minus_1 {
             continue;
         }
         let mut i = 1;
         while i < s {
-            x = DynResidue::new(&x, params).square().retrieve();
+            x = MontyForm::new(&x, params).square().retrieve();
             if x == n_minus_1 {
                 continue 'base;
             }
