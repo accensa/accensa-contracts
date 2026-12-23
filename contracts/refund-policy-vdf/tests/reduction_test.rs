@@ -16,8 +16,8 @@
 
 use accensa_common::{Error, PolicyContext, RefundPolicyClient, VdfPolicyParams};
 use crypto_bigint::{
-    modular::runtime_mod::{DynResidue, DynResidueParams},
-    Encoding, NonZero, U1024,
+    modular::{MontyForm, MontyParams},
+    NonZero, U1024,
 };
 use refund_policy_vdf::VdfPolicy;
 use soroban_sdk::{testutils::EnvTestConfig, xdr::ToXdr, Bytes, BytesN, Env};
@@ -66,8 +66,8 @@ fn challenge_for(env: &Env, payment_ref: &BytesN<32>) -> [u8; 128] {
 fn honest_output(challenge: &[u8; 128]) -> [u8; 128] {
     let n = U1024::from_be_slice(&MODULUS_BYTES);
     let x = U1024::from_be_slice(challenge).rem(&NonZero::new(n).unwrap());
-    let params = DynResidueParams::new(&n);
-    let mut acc = DynResidue::new(&x, params);
+    let params = MontyParams::new(n.to_odd().expect("modulus must be odd"));
+    let mut acc = MontyForm::new(&x, params);
     for _ in 0..DELAY {
         acc = acc.square();
     }

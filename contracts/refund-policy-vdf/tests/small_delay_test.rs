@@ -28,8 +28,8 @@
 
 use accensa_common::{Error, PolicyContext, RefundPolicyClient, VdfPolicyParams};
 use crypto_bigint::{
-    modular::runtime_mod::{DynResidue, DynResidueParams},
-    Encoding, NonZero, U1024,
+    modular::{MontyForm, MontyParams},
+    NonZero, U1024,
 };
 use refund_policy_vdf::{VdfPolicy, VdfPolicyClient};
 use soroban_sdk::{xdr::ToXdr, Bytes, BytesN, Env};
@@ -84,8 +84,8 @@ fn challenge(env: &Env) -> [u8; 128] {
 fn square_repeatedly(challenge: &[u8; 128], t: usize) -> [u8; 128] {
     let n = U1024::from_be_slice(&MODULUS);
     let x = U1024::from_be_slice(challenge).rem(&NonZero::new(n).unwrap());
-    let params = DynResidueParams::new(&n);
-    let mut acc = DynResidue::new(&x, params);
+    let params = MontyParams::new(n.to_odd().expect("modulus must be odd"));
+    let mut acc = MontyForm::new(&x, params);
     for _ in 0..t {
         acc = acc.square();
     }
