@@ -128,7 +128,9 @@ fn watchtower_counter_evidence_resets_dispute_window_and_rejects_bad_signature()
     s.client
         .dispute(&channel_id, &disputed, &s.sign(channel_id, 2, 300));
 
-    s.env.ledger().set_sequence_number(10);
+    // Land in the final stretch of the window (deadline 100, <50 ledgers
+    // left) so the accepted counter-proof re-arms it by 50 ledgers.
+    s.env.ledger().set_sequence_number(60);
     let fresher = s.state(3, 500);
     assert_eq!(
         s.client.try_watchtower_counter_evidence(
@@ -151,7 +153,7 @@ fn watchtower_counter_evidence_resets_dispute_window_and_rejects_bad_signature()
     );
     let accepted = s.client.get_channel(&channel_id);
     assert_eq!(accepted.phase, ChannelPhase::Disputed);
-    assert_eq!(accepted.disputed_at, 10);
+    assert_eq!(accepted.disputed_at, 50);
     assert_eq!(accepted.nonce, 3);
     let bounty: crate::watchtower::WatchtowerBounty = s.env.as_contract(&s.client.address, || {
         s.env
