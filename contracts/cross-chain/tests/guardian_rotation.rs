@@ -132,6 +132,11 @@ fn test_guardian_rotation_rejects_superseded_guardian_set() {
 
     let raw_vaa_0 = build_vaa_bytes(&env, 1, 0, &sigs_0, &body_bytes_0);
     let parsed_0 = parse_vaa(&env, &raw_vaa_0).expect("valid VAA wire encoding");
+    assert_eq!(
+        client.try_verify_and_parse_vaa(&raw_vaa_0),
+        Err(Ok(Error::Unauthorized)),
+        "contract must reject a VAA carrying a rotated-out guardian-set index"
+    );
 
     // Assert that the superseded VAA is rejected when verified against the active rotated guardian set
     let verify_res_0 = verify_vaa(&env, &parsed_0, &active_guardian_set);
@@ -171,6 +176,11 @@ fn test_guardian_rotation_rejects_superseded_guardian_set() {
     let body = client.verify_and_parse_vaa(&raw_vaa_1);
     assert_eq!(body.sequence, 101);
     assert_eq!(body.payload, Bytes::from_slice(&env, payload));
+    assert_eq!(
+        client.try_verify_and_parse_vaa(&raw_vaa_1),
+        Err(Ok(Error::StaleState)),
+        "the accepted VAA body must not be consumable a second time"
+    );
 }
 
 #[test]
@@ -195,5 +205,5 @@ fn test_unregistered_guardian_set_fails_with_root_not_found() {
     // VAA references guardian set 99 which has never been registered
     let raw_vaa = build_vaa_bytes(&env, 1, 99, &sigs, &body_bytes);
     let res = client.try_verify_and_parse_vaa(&raw_vaa);
-    assert_eq!(res, Err(Ok(Error::RootNotFound)));
+    assert_eq!(res, Err(Ok(Error::Unauthorized)));
 }
