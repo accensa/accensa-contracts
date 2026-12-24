@@ -15,6 +15,12 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 - **`refund-vault-factory` (issue #1217):** per-vault index-keyed storage plus a vault count replace the unbounded tracked-vaults `Vec` so deployment cost no longer scales with vault count; `is_tracked_vault`, the deploy event, and `get_vaults` behaviour are preserved. Already present in the base branch.
 
+- **`state-channel` (issues #1008, #1013):** add regression coverage for watchtower counter-evidence, including invalid signatures, dispute-window reset, defender recording, and challenge-period clamping in stored channels and `ChannelOpened` events. No contract behavior change.
+
+- **`cross-chain` (issue #1219):** VAA verification now requires the active guardian-set index and persists each accepted body digest to reject replays (`Error::StaleState`), with a 518,400-ledger TTL extended when a digest is found or stored.
+
+- **`state-channel` docs (issue #1160):** restore the em dash and right arrow in the nonce-window comments. No behavior change.
+
 - **Docs (issue #1047):** add `docs/UPTO_INACTIVITY.md` specifying the 518,400-ledger default inactivity window, the strict `current_ledger > created_ledger + timeout` cutoff, buyer authorization for cancellation, and merchant retry/settlement scheduling calculations; reference it from `inactivity.rs` doc comments. No behaviour change.
 
 - **CI (issue #1045):** pin every `actions/checkout` use to the same full commit SHA (`v7.0.1`) and document the action-pinning and supply-chain verification policy in `docs/CI_HARDENING.md`. `actions/cache` and `github/codeql-action/upload-sarif` uses are also pinned to commit SHAs.
