@@ -41,7 +41,7 @@ repository = "https://github.com/accensa/accensa-contracts"
 edition = "2021"
 
 [workspace.dependencies]
-soroban-sdk = "29.0.1"
+soroban-sdk = "30.1.0"
 accensa-common = { path = "contracts/common" }
 
 [workspace.lints.rust]
