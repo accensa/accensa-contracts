@@ -8,7 +8,7 @@ use crate::vrf::RandomnessRecord;
 use crate::VdfPolicyClient;
 use accensa_common::{PolicyContext, RefundPolicyClient, VdfPolicyParams};
 use crypto_bigint::{
-    modular::{MontyForm, MontyParams},
+    modular::{FixedMontyForm, FixedMontyParams},
     NonZero, U1024,
 };
 use soroban_sdk::{
@@ -57,23 +57,24 @@ pub(crate) fn eval_vdf(env: &Env, challenge: &[u8; 128], t: u32) -> ([u8; 128], 
     let n = U1024::from_be_slice(&vdf::MODULUS);
     let x = U1024::from_be_slice(challenge).rem(&NonZero::new(n).unwrap());
 
-    let params = MontyParams::new(n.to_odd().expect("modulus must be odd"));
-    let mut acc = MontyForm::new(&x, params);
+    let params = FixedMontyParams::new(n.to_odd().expect("modulus must be odd"));
+    let mut acc = FixedMontyForm::new(&x, &params);
     for _ in 0..t {
         acc = acc.square();
     }
     let y = acc.retrieve();
 
-    let ell = vdf::derive_challenge(env, challenge, &y.to_be_bytes(), t);
+    let y_bytes: [u8; 128] = y.to_be_bytes().into();
+    let ell = vdf::derive_challenge(env, challenge, &y_bytes, t);
     let mut ell_buf = [0u8; 128];
     ell_buf[112..].copy_from_slice(&ell.to_be_bytes());
     let q = U1024::ONE
         .shl(t)
         .div_rem(&NonZero::new(U1024::from_be_slice(&ell_buf)).unwrap())
         .0;
-    let pi = MontyForm::new(&x, params).pow(&q).retrieve();
+    let pi = FixedMontyForm::new(&x, &params).pow(&q).retrieve();
 
-    (y.to_be_bytes(), pi.to_be_bytes())
+    (y_bytes, pi.to_be_bytes().into())
 }
 
 /// Packs `(output, witness)` into the 256-byte `output || witness` blob the
@@ -269,7 +270,7 @@ fn test_verify_vdf_direct_rejects_degenerate_challenges() {
     let zero = [0u8; 128];
     let mut one = [0u8; 128];
     one[127] = 1;
-    let n_minus_1 = n.wrapping_sub(&U1024::ONE).to_be_bytes();
+    let n_minus_1: [u8; 128] = n.wrapping_sub(&U1024::ONE).to_be_bytes().into();
     let n_bytes = vdf::MODULUS;
 
     for bad in [&zero, &one, &n_minus_1, &n_bytes] {
