@@ -28,7 +28,7 @@
 
 use accensa_common::{Error, PolicyContext, RefundPolicyClient, VdfPolicyParams};
 use crypto_bigint::{
-    modular::{MontyForm, MontyParams},
+    modular::{FixedMontyForm, FixedMontyParams},
     NonZero, U1024,
 };
 use refund_policy_vdf::{VdfPolicy, VdfPolicyClient};
@@ -84,12 +84,12 @@ fn challenge(env: &Env) -> [u8; 128] {
 fn square_repeatedly(challenge: &[u8; 128], t: usize) -> [u8; 128] {
     let n = U1024::from_be_slice(&MODULUS);
     let x = U1024::from_be_slice(challenge).rem(&NonZero::new(n).unwrap());
-    let params = MontyParams::new(n.to_odd().expect("modulus must be odd"));
-    let mut acc = MontyForm::new(&x, params);
+    let params = FixedMontyParams::new(n.to_odd().expect("modulus must be odd"));
+    let mut acc = FixedMontyForm::new(&x, &params);
     for _ in 0..t {
         acc = acc.square();
     }
-    acc.retrieve().to_be_bytes()
+    acc.retrieve().to_be_bytes().into()
 }
 
 /// A 1024-bit big-endian constant witness.

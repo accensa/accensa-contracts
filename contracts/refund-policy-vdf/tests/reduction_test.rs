@@ -16,7 +16,7 @@
 
 use accensa_common::{Error, PolicyContext, RefundPolicyClient, VdfPolicyParams};
 use crypto_bigint::{
-    modular::{MontyForm, MontyParams},
+    modular::{FixedMontyForm, FixedMontyParams},
     NonZero, U1024,
 };
 use refund_policy_vdf::VdfPolicy;
@@ -66,12 +66,12 @@ fn challenge_for(env: &Env, payment_ref: &BytesN<32>) -> [u8; 128] {
 fn honest_output(challenge: &[u8; 128]) -> [u8; 128] {
     let n = U1024::from_be_slice(&MODULUS_BYTES);
     let x = U1024::from_be_slice(challenge).rem(&NonZero::new(n).unwrap());
-    let params = MontyParams::new(n.to_odd().expect("modulus must be odd"));
-    let mut acc = MontyForm::new(&x, params);
+    let params = FixedMontyParams::new(n.to_odd().expect("modulus must be odd"));
+    let mut acc = FixedMontyForm::new(&x, &params);
     for _ in 0..DELAY {
         acc = acc.square();
     }
-    acc.retrieve().to_be_bytes()
+    acc.retrieve().to_be_bytes().into()
 }
 
 fn pack(env: &Env, output: &[u8; 128], witness: &[u8; 128]) -> BytesN<256> {
@@ -112,7 +112,8 @@ fn find_noncanon_envelope(env: &Env) -> (u8, [u8; 128], [u8; 128]) {
         let y_u = U1024::from_be_slice(&y);
         let sum = y_u.wrapping_add(&n);
         if sum >= y_u {
-            return (slot, y, sum.to_be_bytes());
+            let sum_bytes: [u8; 128] = sum.to_be_bytes().into();
+            return (slot, y, sum_bytes);
         }
     }
     panic!("no payment ref in 1..=200 yields y + N < 2^1024")
@@ -143,7 +144,7 @@ fn congruent_output_and_witness_reduce_and_are_accepted() {
 
     // Case B: canonical output, witness = N + 1 (reduces to 1).
     let n = U1024::from_be_slice(&MODULUS_BYTES);
-    let witness_n_plus_1 = n.wrapping_add(&U1024::ONE).to_be_bytes();
+    let witness_n_plus_1: [u8; 128] = n.wrapping_add(&U1024::ONE).to_be_bytes().into();
     let result_b = client.try_evaluate(
         &params(&env, DELAY),
         &ctx(&ref_, Some(pack(&env, &canonical_y, &witness_n_plus_1))),
