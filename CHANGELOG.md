@@ -9,6 +9,14 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
+- **`cross-chain` (issue #1168):** Guardian sets are now stored in persistent storage (`DataKey::GuardianSet(idx)` via `.persistent()`) instead of instance storage, so each guardian-set rotation no longer grows the single instance entry every contract call pays to read. `CurrentGuardianSetIndex` remains in instance storage (a single `u32`). A VAA naming a set index that was never configured fails with `Error::RootNotFound` in `verify_and_parse_vaa`; no set is ever pruned, so any previously-set index is always found.
+
+- **`governance` (issue #1169):** Removed the dead `get_deposit` helper from `voting.rs`. The quadratic tally path (`accumulate_quadratic_weight`) is already wired into both `vote` and `vote_anonymous`, so there is one tally path used by vote; yes/no weights and dissent tracking are unchanged.
+
+- **`refund-vault-factory` (issue #1214):** Verified `deploy_for_participants` exists and deploys on the participant salt derived by `deploy::participant_salt`, with `predict_address` for off-chain derivation, a `SaltCollision` guard on reuse, and tests covering both.
+
+- **`refund-vault-factory` (issue #1215):** Verified the unused `extract_fee` helper has been removed; `validate_fee_cap` enforces the 500 bps hardcap with no overflowable arithmetic.
+
 - **`reputation` (issue #1216):** extend the re-issue-blocking revocation tombstone TTL from the shared ~30-day live-credential window (518,400 ledgers) to 5,184,000 ledgers so a revoked owner cannot be re-issued once their credential expires; the live credential's read window is unchanged and is not made permanent. Adds a regression test advancing the ledger past the credential window and asserting re-issue still fails.
 
 - **`treasury` (issue #1218):** scope the permissionless `sweep_revenue` path to deploy only the calculated excess revenue across current whitelisted strategy allocations by weight, instead of forcing a full `strategies::rebalance` recall/rotation of the whole portfolio. The interval check is intact, and full portfolio rotation remains restricted to the admin-only `rebalance_portfolio` path. Adds tests proving a permissionless call cannot trigger a full rotation, the admin path still rotates, and the sweep moves the reported excess.

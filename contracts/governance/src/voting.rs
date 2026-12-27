@@ -55,16 +55,6 @@ pub fn register_deposit(env: &Env, member: &Address, deposit: i128) {
         .set(&DataKey::MemberDeposit(member.clone()), &deposit);
 }
 
-/// Read-only: get a member's raw deposit amount.
-// Not yet called by the contract.
-#[allow(dead_code)]
-pub fn get_deposit(env: &Env, member: &Address) -> i128 {
-    env.storage()
-        .persistent()
-        .get(&DataKey::MemberDeposit(member.clone()))
-        .unwrap_or(0i128)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

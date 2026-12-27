@@ -270,6 +270,41 @@ fn test_set_guardian_set_admin_writes_expected_key() {
 }
 
 #[test]
+fn test_two_guardian_sets_are_both_readable() {
+    let (env, client, admin) = setup_bridge();
+    env.mock_all_auths();
+
+    // Set two distinct guardian sets at indices 1 and 2.
+    let set1 = GuardianSet {
+        index: 1,
+        keys: vec![
+            &env,
+            BytesN::from_array(&env, &[0x11; 20]),
+            BytesN::from_array(&env, &[0x22; 20]),
+        ],
+    };
+    let set2 = GuardianSet {
+        index: 2,
+        keys: vec![
+            &env,
+            BytesN::from_array(&env, &[0x33; 20]),
+            BytesN::from_array(&env, &[0x44; 20]),
+            BytesN::from_array(&env, &[0x55; 20]),
+        ],
+    };
+    client.set_guardian_set(&admin, &set1);
+    client.set_guardian_set(&admin, &set2);
+
+    // Both historical sets remain readable from persistent storage.
+    assert_eq!(client.get_guardian_set(&1), Some(set1));
+    assert_eq!(client.get_guardian_set(&2), Some(set2));
+    assert_eq!(client.get_current_guardian_set_index(), 2);
+
+    // An index that was never configured returns None.
+    assert_eq!(client.get_guardian_set(&3), None);
+}
+
+#[test]
 fn test_set_axelar_gateway_rejects_non_admin() {
     // No `mock_all_auths`: the non-admin caller cannot satisfy `require_auth`,
     // so the call must fail (host auth error) before any storage write.
