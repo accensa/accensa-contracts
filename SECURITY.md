@@ -13,6 +13,17 @@ Only the latest `main` branch and active releases are supported with security up
 | `main` (`0.3.x`) | :white_check_mark: |
 | `< 0.3.0` | :x: |
 
+## Untrusted Forks and Pull Request Branches
+
+Malicious forks of this repository have added editor hooks that run code as soon as a folder is opened. Before you open any fork or pull request branch in VS Code, Cursor or a similar editor:
+
+- Check that `.vscode/tasks.json` has no task with `"runOn": "folderOpen"`.
+- Check that `.vscode/settings.json` does not set `"task.allowAutomaticTasks": true`.
+- Keep `task.allowAutomaticTasks` off in your user settings and open unfamiliar code in Restricted Mode.
+- Look for unexpected files in `.vscode/`, and for loaders such as `.vscode/inj`, `public/fonts/fa-solid.lkf` or `utils/session.py`.
+
+A maintainer name in a commit message does not make the commit safe. If you find anything like this, do not open it. Report it privately using the contact below.
+
 ## Reporting a Vulnerability
 
 If you discover a security vulnerability, please **do not report it publicly**.

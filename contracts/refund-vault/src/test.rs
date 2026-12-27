@@ -391,6 +391,42 @@ fn test_refund_invalid_amount_fails() {
 }
 
 #[test]
+fn test_refund_invalid_arguments_are_rejected_before_the_nonce_check() {
+    let (env, client, merchant, _token) = setup(100);
+    client.deposit(&merchant, &500_000, &None);
+
+    let payment_ref = BytesN::from_array(&env, &[0xc2u8; 32]);
+    let buyer = Address::generate(&env);
+    let stale_nonce = 7u64;
+
+    // Invalid arguments are rejected before the nonce check, so a stale nonce
+    // does not hide them and the nonce counter is untouched.
+    assert_eq!(
+        client.try_refund(&payment_ref, &buyer, &0, &0, &100, &None, &stale_nonce),
+        Err(Ok(Error::InvalidAmount))
+    );
+    assert_eq!(
+        client.try_refund(
+            &payment_ref,
+            &client.address,
+            &100,
+            &0,
+            &100,
+            &None,
+            &stale_nonce
+        ),
+        Err(Ok(Error::SelfTransfer))
+    );
+    assert_eq!(client.get_user_nonce(&merchant), 0);
+
+    // With valid arguments the same stale nonce is rejected as StaleState.
+    assert_eq!(
+        client.try_refund(&payment_ref, &buyer, &100, &0, &100, &None, &stale_nonce),
+        Err(Ok(Error::StaleState))
+    );
+}
+
+#[test]
 fn test_claim_cooldown_enforced_per_recipient() {
     let (env, client, merchant, _token) = setup(100);
     client.deposit(&merchant, &500_000, &None);
