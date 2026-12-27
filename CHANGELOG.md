@@ -9,6 +9,14 @@ exception: while the project is below `1.0.0`, breaking changes bump the
 
 ## [Unreleased]
 
+- **`cross-chain` (issue #1168):** Guardian sets are now stored in persistent storage (`DataKey::GuardianSet(idx)` via `.persistent()`) instead of instance storage, so each guardian-set rotation no longer grows the single instance entry every contract call pays to read. `CurrentGuardianSetIndex` remains in instance storage (a single `u32`). A VAA naming a set index that was never configured fails with `Error::RootNotFound` in `verify_and_parse_vaa`; no set is ever pruned, so any previously-set index is always found.
+
+- **`governance` (issue #1169):** Removed the dead `get_deposit` helper from `voting.rs`. The quadratic tally path (`accumulate_quadratic_weight`) is already wired into both `vote` and `vote_anonymous`, so there is one tally path used by vote; yes/no weights and dissent tracking are unchanged.
+
+- **`refund-vault-factory` (issue #1214):** Verified `deploy_for_participants` exists and deploys on the participant salt derived by `deploy::participant_salt`, with `predict_address` for off-chain derivation, a `SaltCollision` guard on reuse, and tests covering both.
+
+- **`refund-vault-factory` (issue #1215):** Verified the unused `extract_fee` helper has been removed; `validate_fee_cap` enforces the 500 bps hardcap with no overflowable arithmetic.
+
 - **Docs (issue #1047):** add `docs/UPTO_INACTIVITY.md` specifying the 518,400-ledger default inactivity window, the strict `current_ledger > created_ledger + timeout` cutoff, buyer authorization for cancellation, and merchant retry/settlement scheduling calculations; reference it from `inactivity.rs` doc comments. No behaviour change.
 
 - **CI (issue #1045):** pin every `actions/checkout` use to the same full commit SHA (`v7.0.1`) and document the action-pinning and supply-chain verification policy in `docs/CI_HARDENING.md`. `actions/cache` and `github/codeql-action/upload-sarif` uses are also pinned to commit SHAs.

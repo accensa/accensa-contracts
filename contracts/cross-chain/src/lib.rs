@@ -95,8 +95,15 @@ impl CrossChainBridge {
         }
 
         let idx = set.index;
+        // Guardian sets are history: each rotation appends a new index-keyed
+        // entry. Storing them in persistent storage keeps the instance entry
+        // small (only `CurrentGuardianSetIndex` lives there), so every call to
+        // the contract no longer pays to read the full guardian-set history.
+        // A VAA naming a set index that was never configured fails with
+        // `Error::RootNotFound` in `verify_and_parse_vaa`; no set is ever
+        // pruned, so a VAA naming any previously-set index is always found.
         env.storage()
-            .instance()
+            .persistent()
             .set(&DataKey::GuardianSet(idx), &set);
         env.storage()
             .instance()
@@ -105,9 +112,9 @@ impl CrossChainBridge {
         Ok(())
     }
 
-    /// Get a stored GuardianSet by index.
+    /// Get a stored GuardianSet by index (read from persistent storage).
     pub fn get_guardian_set(env: Env, index: u32) -> Option<GuardianSet> {
-        env.storage().instance().get(&DataKey::GuardianSet(index))
+        env.storage().persistent().get(&DataKey::GuardianSet(index))
     }
 
     /// Get the current active GuardianSet index.
