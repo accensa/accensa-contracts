@@ -76,6 +76,11 @@ pub enum SbtDataKey {
     SbtCount,
 }
 
+/// The re-issue-blocking tombstone must remain in persistent storage far
+/// longer than the ~30-day (~518,400 ledger) live-credential window, so a
+/// revoked owner cannot be re-issued once their credential expires.
+pub const REVOKED_TOMBSTONE_TTL_LEDGERS: u32 = 5_184_000;
+
 /// Emitted when a soulbound credential is minted to a merchant.
 ///
 /// Topics: `("sbt_issued", token_id, owner)`.
@@ -148,9 +153,11 @@ pub fn burn(env: &Env, owner: &Address) -> Result<SoulboundToken, SbtError> {
     env.storage().persistent().remove(&key);
     let tombstone = SbtDataKey::Revoked(owner.clone());
     env.storage().persistent().set(&tombstone, &true);
-    env.storage()
-        .persistent()
-        .extend_ttl(&tombstone, DEFAULT_TTL_LOW_WATER, DEFAULT_TTL_BUMP);
+    env.storage().persistent().extend_ttl(
+        &tombstone,
+        REVOKED_TOMBSTONE_TTL_LEDGERS,
+        REVOKED_TOMBSTONE_TTL_LEDGERS,
+    );
     Ok(sbt)
 }
 

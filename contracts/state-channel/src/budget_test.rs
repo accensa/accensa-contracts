@@ -108,10 +108,10 @@ impl<'a> Setup<'a> {
     }
 }
 
-// Baseline: 2_074_544 CPU instructions measured on 2026-10-16.
-// Ceiling = baseline * 1.15 = 2_385_726 (rounded to 2_390_000).
+// Baseline: 2_752_342 CPU instructions measured on 2026-12-25 (soroban-sdk 30).
+// Ceiling = baseline * 1.15 = 3_165_193 (rounded to 3_170_000).
 #[test]
-#[budget_cpu_lt(2_390_000)]
+#[budget_cpu_lt(3_170_000)]
 fn budget_mutual_close() {
     let env = Env::default();
     let s = setup(&env);
@@ -127,10 +127,10 @@ fn budget_mutual_close() {
     s.client.mutual_close(&state, &s_sig, &r_sig);
 }
 
-// Baseline: 1_362_123 CPU instructions measured on 2026-10-16.
-// Ceiling = baseline * 1.15 = 1_566_442 (rounded to 1_570_000).
+// Baseline: 1_681_132 CPU instructions measured on 2026-12-25 (soroban-sdk 30).
+// Ceiling = baseline * 1.15 = 1_933_301 (rounded to 1_940_000).
 #[test]
-#[budget_cpu_lt(1_570_000)]
+#[budget_cpu_lt(1_940_000)]
 fn budget_close_channel() {
     let env = Env::default();
     let s = setup(&env);
