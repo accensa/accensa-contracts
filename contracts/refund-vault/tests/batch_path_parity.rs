@@ -43,8 +43,11 @@
 //! reverts the pair and keeps nothing.
 //!
 //! Every probe passes the merchant's current `get_user_nonce`, and the last
-//! test shows why: with a stale nonce both paths answer `StaleState` for every
-//! row, which would let a nonce rejection masquerade as a claim rejection.
+//! test shows why: with a stale nonce each row that passes argument validation
+//! answers `StaleState`, which would let a nonce rejection masquerade as a
+//! claim rejection. Rows with invalid arguments (`amount <= 0`, recipient is
+//! the vault) are rejected before the nonce check, so a stale nonce does not
+//! mask them.
 
 use accensa_common::{Error, VaultInit};
 use refund_policy_time::TimePolicy;
@@ -444,18 +447,28 @@ fn a_repeated_ref_accumulates_in_process_batch_and_reverts_in_claim_batch() {
 }
 
 /// Each row's verdict is reached only because the probe carries the merchant's
-/// current nonce: a stale one short-circuits every row to `StaleState`, so a
-/// hardcoded nonce would turn this whole file into a nonce test.
+/// current nonce: a stale one short-circuits every row that gets past argument
+/// validation to `StaleState`, so a hardcoded nonce would turn this whole file
+/// into a nonce test. Invalid-argument rows are validated before the nonce
+/// check, so they keep their own error even with a stale nonce.
 #[test]
 fn a_stale_nonce_masks_every_row_with_the_same_error() {
     for case in ROWS {
-        assert_eq!(
-            claim_batch_fresh([case], 1),
-            Err(Error::StaleState),
-            "`{}` was not masked by a nonce rejection, so the probes below would pass for \
-             the wrong reason",
-            case.name,
-        );
+        let stale = claim_batch_fresh([case], 1);
+        match case.expected {
+            Err(Error::InvalidAmount) | Err(Error::SelfTransfer) => assert_eq!(
+                stale, case.expected,
+                "`{}` must fail argument validation before the nonce check",
+                case.name,
+            ),
+            _ => assert_eq!(
+                stale,
+                Err(Error::StaleState),
+                "`{}` was not masked by a nonce rejection, so the probes below would pass for \
+                 the wrong reason",
+                case.name,
+            ),
+        }
 
         // And with the current nonce the same element reaches its own rule.
         assert_eq!(
